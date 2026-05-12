@@ -1,0 +1,1037 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Admin Chirotana</title>
+    <meta http-equiv="Cache-Control" content="no-store" />
+    <link rel="stylesheet" href="./admin.css?v=14" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-logo">Chirotana</span>
+        <span class="brand-sub">Admin</span>
+      </div>
+      <nav class="adminTabs" id="adminTabs">
+        <button class="adminTab adminTab--active" type="button" data-tab="programs">Programmes</button>
+        <button class="adminTab" type="button" data-tab="categories">Pages d'accueil</button>
+        <button class="adminTab" type="button" data-tab="subscriptions">Souscriptions</button>
+      </nav>
+      <div class="topbar-meta">
+        <span id="appStatus" class="pill pill--muted">Connexion…</span>
+      </div>
+    </header>
+
+    <div id="warningBanner" class="warning-banner" hidden>
+      <strong>⚠️ Sans authentification.</strong> Toute personne avec l'URL peut écrire dans
+      Firebase et déclencher des uploads Cloudflare. À durcir avant production.
+      <button class="warning-banner__close" id="warningBannerClose" aria-label="Fermer">×</button>
+    </div>
+
+    <main class="layout">
+      <!-- LIST VIEW -->
+      <section id="viewList" class="view view--list">
+        <div class="section-head">
+          <div>
+            <h1 class="page-title">Programmes</h1>
+            <p class="page-sub">Crée des programmes, ajoute des vidéos par jour (Matin / Soir).</p>
+          </div>
+          <button class="btn btn--primary" id="btnNewProgram">+ Nouveau programme</button>
+        </div>
+
+        <div class="filters">
+          <button class="chip chip--active" data-filter-type="all">Tous</button>
+          <button class="chip" data-filter-type="mobilite">Mobilité</button>
+          <button class="chip" data-filter-type="femme-enceinte">Grossesse / allaitement</button>
+        </div>
+
+        <div id="programsGrid" class="grid">
+          <div class="empty" id="programsEmpty">Aucun programme pour le moment.</div>
+        </div>
+      </section>
+
+      <!-- CREATE VIEW -->
+      <section id="viewCreate" class="view view--create" hidden>
+        <button class="back-link" data-action="back-to-list">← Retour aux programmes</button>
+        <h1 class="page-title">Nouveau programme</h1>
+
+        <form id="formCreateProgram" class="card form">
+          <details class="admin-accordion">
+            <summary class="admin-accordion__summary">
+              <span class="admin-accordion__summary-main">Informations du programme</span>
+              <span class="admin-accordion__summary-meta">Titre, type, durée, photo de couverture</span>
+            </summary>
+            <div class="admin-accordion__panel">
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Titre</span>
+              <input
+                class="field-input"
+                type="text"
+                name="titre"
+                required
+                placeholder="Programme mobilité cervicale"
+              />
+            </label>
+
+            <label class="field">
+              <span class="field-label">Type</span>
+              <div class="segmented">
+                <label class="segmented-opt">
+                  <input type="radio" name="type" value="mobilite" checked />
+                  <span>Mobilité</span>
+                </label>
+                <label class="segmented-opt">
+                  <input type="radio" name="type" value="femme-enceinte" />
+                  <span>Grossesse / allaitement</span>
+                </label>
+              </div>
+            </label>
+          </div>
+
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Durée (jours)</span>
+              <input
+                class="field-input"
+                type="number"
+                name="duree_jours"
+                min="1"
+                max="60"
+                value="7"
+                required
+              />
+              <span class="field-hint">2 vidéos par jour (Matin et Soir)</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Photo de couverture</span>
+              <input
+                class="field-input field-file"
+                type="file"
+                name="photo"
+                accept="image/*"
+                required
+              />
+              <span class="field-hint">Stockée dans Firebase Storage.</span>
+            </label>
+          </div>
+            </div>
+          </details>
+
+          <details class="admin-accordion">
+            <summary class="admin-accordion__summary">
+              <span class="admin-accordion__summary-main">Modal de souscription (package)</span>
+              <span class="admin-accordion__summary-meta">Obligatoire — contenu avant paiement dans l'app</span>
+            </summary>
+            <div class="admin-accordion__panel">
+          <div class="program-package-form program-package-form--create">
+            <h2 class="form-section">Modal de souscription (package) — obligatoire</h2>
+            <p class="page-sub pkg-form-intro">
+              Ce contenu sera affiché dans l’app avant le paiement. Le placeholder
+              <code class="pkg-code">{{name}}</code> est remplacé par le praticien du type de programme (voir encadré ci-dessous).
+            </p>
+            <p class="pkg-practitioner-hint" id="createProgPkgPractitionerHint" aria-live="polite"></p>
+
+            <h3 class="form-section form-section--sub">Liste à puces</h3>
+            <div id="createProgPkgBullets" class="pkg-bullets"></div>
+            <div>
+              <button type="button" class="btn btn--ghost btn--small" id="btnCreateProgPkgAddBullet">+ Ajouter une ligne</button>
+            </div>
+
+            <h3 class="form-section form-section--sub">Ligne « prescrit par » (optionnelle)</h3>
+            <label class="field">
+              <span class="field-label">Template (vide = masquer la ligne)</span>
+              <input
+                class="field-input"
+                type="text"
+                name="create_pkg_prescribedLineTemplate"
+                placeholder="Exercices adaptés prescrits par {{name}}"
+              />
+            </label>
+
+            <h3 class="form-section form-section--sub">Prix</h3>
+            <div class="form-row">
+              <label class="field">
+                <span class="field-label">Montant affiché *</span>
+                <input
+                  class="field-input"
+                  type="text"
+                  name="create_pkg_priceValue"
+                  required
+                  placeholder="120.000 Ar"
+                />
+              </label>
+              <label class="field">
+                <span class="field-label">Complément (petit texte) *</span>
+                <input
+                  class="field-input"
+                  type="text"
+                  name="create_pkg_priceHint"
+                  required
+                  placeholder="pour 10 jours"
+                />
+              </label>
+            </div>
+
+            <h3 class="form-section form-section--sub">Bloc praticien (bas du modal)</h3>
+            <label class="field">
+              <span class="field-label">Texte avant le nom du praticien *</span>
+              <input
+                class="field-input"
+                type="text"
+                name="create_pkg_footerPrefix"
+                required
+                placeholder="Programmes et exercices effectués par"
+              />
+              <span class="field-hint">Le nom affiché après ce texte est imposé par le type de programme (encadré ci-dessus).</span>
+            </label>
+            <label class="field">
+              <span class="field-label">Bouton principal *</span>
+              <input
+                class="field-input"
+                type="text"
+                name="create_pkg_subscribeButtonLabel"
+                required
+                placeholder="Souscrire"
+              />
+            </label>
+            <div class="pkg-close-readonly field">
+              <span class="field-label">Bouton fermer</span>
+              <div class="pkg-close-readonly__value" aria-readonly="true">Fermer</div>
+              <span class="field-hint">Libellé fixe dans l’app, non modifiable.</span>
+            </div>
+
+            <h3 class="form-section form-section--sub">Avatars (optionnel)</h3>
+            <p class="page-sub pkg-avatar-sub">URL ou fichier — sinon photos locales Pierre / Ando dans l’app.</p>
+            <div class="form-row">
+              <label class="field">
+                <span class="field-label">Avatar mobilité (URL)</span>
+                <input class="field-input" type="url" name="create_pkg_avatarMobilite" placeholder="https://..." />
+              </label>
+              <label class="field">
+                <span class="field-label">Avatar grossesse / allaitement (URL)</span>
+                <input class="field-input" type="url" name="create_pkg_avatarFemme" placeholder="https://..." />
+              </label>
+            </div>
+            <div class="pkg-avatar-row">
+              <div class="pkg-avatar-block">
+                <span class="field-label">Fichier mobilité</span>
+                <input class="field-input field-file" type="file" id="createProgPkgFileMobilite" accept="image/*" />
+              </div>
+              <div class="pkg-avatar-block">
+                <span class="field-label">Fichier grossesse / allaitement</span>
+                <input class="field-input field-file" type="file" id="createProgPkgFileFemme" accept="image/*" />
+              </div>
+            </div>
+          </div>
+            </div>
+          </details>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn--ghost" data-action="back-to-list">Annuler</button>
+            <button type="submit" class="btn btn--primary" id="btnSubmitProgram">
+              Créer le programme
+            </button>
+          </div>
+
+          <div id="createProgress" class="upload-progress" hidden>
+            <div class="upload-progress__label">Upload de la photo…</div>
+            <div class="upload-progress__bar"><span id="createProgressFill"></span></div>
+          </div>
+        </form>
+      </section>
+
+      <!-- EDIT VIEW -->
+      <section id="viewEdit" class="view view--edit" hidden>
+        <button class="back-link" data-action="back-to-list">← Retour aux programmes</button>
+
+        <header class="program-header">
+          <div class="program-header__photo">
+            <img id="editProgramPhoto" class="program-header__img" alt="" />
+            <button
+              class="program-header__photo-edit"
+              id="btnEditProgramPhoto"
+              type="button"
+              title="Remplacer la photo du programme"
+              aria-label="Remplacer la photo du programme"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" aria-hidden="true">
+                <path d="M4 7h3l2-2h6l2 2h3v12H4z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                <circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.6"/>
+              </svg>
+              <span>Modifier</span>
+            </button>
+            <input type="file" id="editProgramPhotoFile" accept="image/*" hidden />
+          </div>
+          <div class="program-header__info">
+            <span class="pill pill--type" id="editProgramType"></span>
+            <h1 class="page-title" id="editProgramTitre"></h1>
+            <p class="page-sub" id="editProgramMeta"></p>
+          </div>
+          <button
+            class="btn btn--danger-ghost btn--small"
+            id="btnDeleteProgramFromEdit"
+            type="button"
+          >
+            Supprimer
+          </button>
+        </header>
+
+        <details class="admin-accordion">
+          <summary class="admin-accordion__summary">
+            <span class="admin-accordion__summary-main">Modal de souscription (package)</span>
+            <span class="admin-accordion__summary-meta">Texte, prix, avatars — ce programme</span>
+          </summary>
+          <div class="admin-accordion__panel">
+        <form id="formEditProgramPackageModal" class="card form program-package-form" autocomplete="off">
+          <h2 class="form-section">Modal de souscription (package)</h2>
+          <p class="page-sub pkg-form-intro">
+            Contenu du modal avant paiement pour <strong>ce programme</strong>. Le placeholder
+            <code class="pkg-code">{{name}}</code> est remplacé par le praticien du type de ce programme.
+          </p>
+          <p class="pkg-practitioner-hint" id="editProgPkgPractitionerHint" aria-live="polite"></p>
+
+          <h3 class="form-section form-section--sub">Liste à puces</h3>
+          <div id="editProgPkgBullets" class="pkg-bullets"></div>
+          <div>
+            <button type="button" class="btn btn--ghost btn--small" id="btnEditProgPkgAddBullet">+ Ajouter une ligne</button>
+          </div>
+
+          <h3 class="form-section form-section--sub">Ligne « prescrit par » (optionnelle)</h3>
+          <label class="field">
+            <span class="field-label">Template (vide = masquer)</span>
+            <input
+              class="field-input"
+              type="text"
+              name="prescribedLineTemplate"
+              placeholder="Exercices adaptés prescrits par {{name}}"
+            />
+          </label>
+
+          <h3 class="form-section form-section--sub">Prix</h3>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Montant affiché</span>
+              <input class="field-input" type="text" name="priceValue" placeholder="120.000 Ar" />
+            </label>
+            <label class="field">
+              <span class="field-label">Complément (petit texte)</span>
+              <input class="field-input" type="text" name="priceHint" placeholder="pour 10 jours" />
+            </label>
+          </div>
+
+          <h3 class="form-section form-section--sub">Bloc praticien (bas du modal)</h3>
+          <label class="field">
+            <span class="field-label">Texte avant le nom du praticien</span>
+            <input
+              class="field-input"
+              type="text"
+              name="footerPrefix"
+              placeholder="Programmes et exercices effectués par"
+            />
+            <span class="field-hint">Le nom affiché après ce texte suit le type du programme (encadré ci-dessus).</span>
+          </label>
+          <label class="field">
+            <span class="field-label">Bouton principal</span>
+            <input class="field-input" type="text" name="subscribeButtonLabel" placeholder="Souscrire" />
+          </label>
+          <div class="pkg-close-readonly field">
+            <span class="field-label">Bouton fermer</span>
+            <div class="pkg-close-readonly__value" aria-readonly="true">Fermer</div>
+            <span class="field-hint">Libellé fixe dans l’app.</span>
+          </div>
+
+          <h3 class="form-section form-section--sub">Avatars (optionnel)</h3>
+          <p class="page-sub pkg-avatar-sub">URLs ou upload — sinon photos locales Pierre / Ando.</p>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Avatar mobilité (URL)</span>
+              <input class="field-input" type="url" name="avatarMobilite" placeholder="https://..." />
+            </label>
+            <label class="field">
+              <span class="field-label">Avatar grossesse / allaitement (URL)</span>
+              <input class="field-input" type="url" name="avatarFemme" placeholder="https://..." />
+            </label>
+          </div>
+          <div class="pkg-avatar-row">
+            <div class="pkg-avatar-block">
+              <span class="field-label">Upload mobilité</span>
+              <div class="pkg-avatar-preview">
+                <img id="editProgPkgPreviewMobilite" alt="" />
+                <button type="button" class="btn btn--ghost btn--small" id="btnEditProgPkgUploadMobilite">Choisir</button>
+                <input type="file" id="editProgPkgFileMobilite" accept="image/*" hidden />
+              </div>
+            </div>
+            <div class="pkg-avatar-block">
+              <span class="field-label">Upload grossesse / allaitement</span>
+              <div class="pkg-avatar-preview">
+                <img id="editProgPkgPreviewFemme" alt="" />
+                <button type="button" class="btn btn--ghost btn--small" id="btnEditProgPkgUploadFemme">Choisir</button>
+                <input type="file" id="editProgPkgFileFemme" accept="image/*" hidden />
+              </div>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn--primary" id="btnSaveEditProgPackageModal">Enregistrer le modal</button>
+          </div>
+        </form>
+          </div>
+        </details>
+
+        <details class="admin-accordion">
+          <summary class="admin-accordion__summary">
+            <span class="admin-accordion__summary-main">Jours — vidéos Matin &amp; Soir</span>
+            <span class="admin-accordion__summary-meta">Cloudflare, vignettes, ordre</span>
+          </summary>
+          <div class="admin-accordion__panel admin-accordion__panel--flush">
+        <div id="daysList" class="days"></div>
+          </div>
+        </details>
+      </section>
+      <!-- HOME CATEGORIES LIST -->
+      <section id="viewCategories" class="view view--categories" hidden>
+        <div class="section-head">
+          <div>
+            <h1 class="page-title">Pages d'accueil</h1>
+            <p class="page-sub">Édite les cartes de l'accueil, le contenu de leur modal vendeur et le bloc contact en bas de page.</p>
+          </div>
+        </div>
+
+        <details class="admin-accordion">
+          <summary class="admin-accordion__summary">
+            <span class="admin-accordion__summary-main">« Découvrez-nous » — praticiens &amp; modals</span>
+            <span class="admin-accordion__summary-meta">RTDB <code class="pkg-code">chiro/discover</code></span>
+          </summary>
+          <div class="admin-accordion__panel">
+        <form id="formHomeDiscover" class="card form home-discover-admin" autocomplete="off">
+          <h2 class="form-section">« Découvrez-nous » + modals « En savoir plus »</h2>
+          <p class="page-sub" style="margin-top: -4px">
+            Données RTDB : <code class="pkg-code">chiro/discover</code> — objets
+            <code class="pkg-code">pierre</code> et <code class="pkg-code">ando</code> (cartes + contenu des
+            modals). Pas de JSON : remplis les champs ci-dessous. Pour un import manuel dans la RTDB, voir
+            <code class="pkg-code">docs/rtdb-import-chiro-discover-split.json</code> (l’ancien format
+            <code class="pkg-code">docs/rtdb-import-chiro-discover.json</code> reste accepté par l’app).
+          </p>
+          <div class="form-actions" style="margin-bottom: 12px">
+            <button type="button" class="btn btn--ghost btn--small" id="btnDiscoverResetDefaults">
+              Réinitialiser aux valeurs par défaut
+            </button>
+          </div>
+
+          <label class="field">
+            <span class="field-label">Titre de la section</span>
+            <input class="field-input" type="text" id="discTitle" placeholder="Découvrez-nous" />
+          </label>
+
+          <details class="home-disc-prac home-disc-prac--pierre">
+            <summary class="home-disc-prac__summary">
+              <span class="home-disc-prac__summary-title">Pierre</span>
+              <span class="home-disc-prac__summary-desc">Carte photo, carte texte, modal « En savoir plus »</span>
+            </summary>
+            <div class="home-disc-prac__body">
+          <h4 class="disc-subhead">Carte photo (grille)</h4>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Nom affiché</span>
+              <input class="field-input" type="text" id="discPierre_photoName" />
+            </label>
+            <label class="field">
+              <span class="field-label">Rôle / ligne sous le nom</span>
+              <input class="field-input" type="text" id="discPierre_photoRole" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">URL photo (optionnel — sinon image locale Pierre)</span>
+            <input class="field-input" type="url" id="discPierre_photoImageUrl" placeholder="https://…" />
+          </label>
+
+          <h4 class="disc-subhead">Carte texte (grille)</h4>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Titre</span>
+              <input class="field-input" type="text" id="discPierre_textTitle" />
+            </label>
+            <label class="field">
+              <span class="field-label">Fond</span>
+              <select class="field-input" id="discPierre_textTint">
+                <option value="mint">Mint</option>
+                <option value="lavender">Lavender</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Texte</span>
+            <textarea class="field-input field-textarea" id="discPierre_textBody" rows="3"></textarea>
+          </label>
+          <label class="field field--inline">
+            <input type="checkbox" id="discPierre_textLarge" />
+            <span class="field-label">Carte texte large (2 colonnes)</span>
+          </label>
+
+          <h4 class="disc-subhead">Modal « En savoir plus »</h4>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Teinte modal</span>
+              <select class="field-input" id="discPierre_modal_tint">
+                <option value="mint">Mint</option>
+                <option value="lavender">Lavender</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Avatar si pas d’URL</span>
+              <select class="field-input" id="discPierre_modal_fallback">
+                <option value="pierre">Photo Pierre (local)</option>
+                <option value="ando">Photo Ando (local)</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Nom (modal)</span>
+              <input class="field-input" type="text" id="discPierre_modal_name" />
+            </label>
+            <label class="field">
+              <span class="field-label">Rôle (modal)</span>
+              <input class="field-input" type="text" id="discPierre_modal_role" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Bio</span>
+            <textarea class="field-input field-textarea" id="discPierre_modal_bio" rows="4"></textarea>
+          </label>
+          <label class="field">
+            <span class="field-label">URL avatar (optionnel)</span>
+            <input class="field-input" type="url" id="discPierre_modal_avatarUrl" placeholder="https://…" />
+          </label>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Hero — surtitre</span>
+              <input class="field-input" type="text" id="discPierre_modal_heroKicker" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Hero — titre (lignes avec Entrée)</span>
+            <textarea class="field-input field-textarea" id="discPierre_modal_heroTitle" rows="2"></textarea>
+          </label>
+          <label class="field">
+            <span class="field-label">Hero — baseline</span>
+            <textarea class="field-input field-textarea" id="discPierre_modal_heroBaseline" rows="2"></textarea>
+          </label>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Bloc compétences — titre</span>
+              <input class="field-input" type="text" id="discPierre_modal_skillsTitle" />
+            </label>
+            <label class="field">
+              <span class="field-label">Bloc compétences — sous-titre</span>
+              <input class="field-input" type="text" id="discPierre_modal_skillsSub" />
+            </label>
+          </div>
+          <span class="field-label">Liste des compétences</span>
+          <div id="discPierreSkills" class="disc-dyn-list"></div>
+          <button type="button" class="btn btn--ghost btn--small" data-disc-add="skill:pierre">+ Compétence</button>
+
+          <div class="form-row" style="margin-top: 14px">
+            <label class="field">
+              <span class="field-label">Bloc diplômes — titre</span>
+              <input class="field-input" type="text" id="discPierre_modal_diplomasTitle" />
+            </label>
+            <label class="field">
+              <span class="field-label">Bloc diplômes — sous-titre</span>
+              <input class="field-input" type="text" id="discPierre_modal_diplomasSub" />
+            </label>
+          </div>
+          <span class="field-label">Diplômes</span>
+          <div id="discPierreDiplomas" class="disc-dyn-list"></div>
+          <button type="button" class="btn btn--ghost btn--small" data-disc-add="diploma:pierre">+ Diplôme</button>
+
+          <div class="form-row" style="margin-top: 14px">
+            <label class="field">
+              <span class="field-label">Bloc avis — titre</span>
+              <input class="field-input" type="text" id="discPierre_modal_reviewsTitle" />
+            </label>
+            <label class="field">
+              <span class="field-label">Bloc avis — sous-titre</span>
+              <input class="field-input" type="text" id="discPierre_modal_reviewsSub" />
+            </label>
+          </div>
+          <span class="field-label">Avis patients</span>
+          <div id="discPierreReviews" class="disc-dyn-list"></div>
+          <button type="button" class="btn btn--ghost btn--small" data-disc-add="review:pierre">+ Avis</button>
+            </div>
+          </details>
+
+          <details class="home-disc-prac home-disc-prac--ando">
+            <summary class="home-disc-prac__summary">
+              <span class="home-disc-prac__summary-title">Ando</span>
+              <span class="home-disc-prac__summary-desc">Carte texte, carte photo, modal « En savoir plus »</span>
+            </summary>
+            <div class="home-disc-prac__body">
+          <h4 class="disc-subhead">Carte texte (grille)</h4>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Titre</span>
+              <input class="field-input" type="text" id="discAndo_textTitle" />
+            </label>
+            <label class="field">
+              <span class="field-label">Fond</span>
+              <select class="field-input" id="discAndo_textTint">
+                <option value="mint">Mint</option>
+                <option value="lavender">Lavender</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Texte</span>
+            <textarea class="field-input field-textarea" id="discAndo_textBody" rows="3"></textarea>
+          </label>
+          <label class="field field--inline">
+            <input type="checkbox" id="discAndo_textLarge" />
+            <span class="field-label">Carte texte large (2 colonnes)</span>
+          </label>
+
+          <h4 class="disc-subhead">Carte photo (grille)</h4>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Nom affiché</span>
+              <input class="field-input" type="text" id="discAndo_photoName" />
+            </label>
+            <label class="field">
+              <span class="field-label">Rôle / ligne sous le nom</span>
+              <input class="field-input" type="text" id="discAndo_photoRole" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">URL photo (optionnel — sinon image locale Ando)</span>
+            <input class="field-input" type="url" id="discAndo_photoImageUrl" placeholder="https://…" />
+          </label>
+
+          <h4 class="disc-subhead">Modal « En savoir plus »</h4>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Teinte modal</span>
+              <select class="field-input" id="discAndo_modal_tint">
+                <option value="mint">Mint</option>
+                <option value="lavender">Lavender</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Avatar si pas d’URL</span>
+              <select class="field-input" id="discAndo_modal_fallback">
+                <option value="pierre">Photo Pierre (local)</option>
+                <option value="ando">Photo Ando (local)</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Nom (modal)</span>
+              <input class="field-input" type="text" id="discAndo_modal_name" />
+            </label>
+            <label class="field">
+              <span class="field-label">Rôle (modal)</span>
+              <input class="field-input" type="text" id="discAndo_modal_role" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Bio</span>
+            <textarea class="field-input field-textarea" id="discAndo_modal_bio" rows="4"></textarea>
+          </label>
+          <label class="field">
+            <span class="field-label">URL avatar (optionnel)</span>
+            <input class="field-input" type="url" id="discAndo_modal_avatarUrl" placeholder="https://…" />
+          </label>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Hero — surtitre</span>
+              <input class="field-input" type="text" id="discAndo_modal_heroKicker" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Hero — titre (lignes avec Entrée)</span>
+            <textarea class="field-input field-textarea" id="discAndo_modal_heroTitle" rows="2"></textarea>
+          </label>
+          <label class="field">
+            <span class="field-label">Hero — baseline</span>
+            <textarea class="field-input field-textarea" id="discAndo_modal_heroBaseline" rows="2"></textarea>
+          </label>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Bloc compétences — titre</span>
+              <input class="field-input" type="text" id="discAndo_modal_skillsTitle" />
+            </label>
+            <label class="field">
+              <span class="field-label">Bloc compétences — sous-titre</span>
+              <input class="field-input" type="text" id="discAndo_modal_skillsSub" />
+            </label>
+          </div>
+          <span class="field-label">Liste des compétences</span>
+          <div id="discAndoSkills" class="disc-dyn-list"></div>
+          <button type="button" class="btn btn--ghost btn--small" data-disc-add="skill:ando">+ Compétence</button>
+
+          <div class="form-row" style="margin-top: 14px">
+            <label class="field">
+              <span class="field-label">Bloc diplômes — titre</span>
+              <input class="field-input" type="text" id="discAndo_modal_diplomasTitle" />
+            </label>
+            <label class="field">
+              <span class="field-label">Bloc diplômes — sous-titre</span>
+              <input class="field-input" type="text" id="discAndo_modal_diplomasSub" />
+            </label>
+          </div>
+          <span class="field-label">Diplômes</span>
+          <div id="discAndoDiplomas" class="disc-dyn-list"></div>
+          <button type="button" class="btn btn--ghost btn--small" data-disc-add="diploma:ando">+ Diplôme</button>
+
+          <div class="form-row" style="margin-top: 14px">
+            <label class="field">
+              <span class="field-label">Bloc avis — titre</span>
+              <input class="field-input" type="text" id="discAndo_modal_reviewsTitle" />
+            </label>
+            <label class="field">
+              <span class="field-label">Bloc avis — sous-titre</span>
+              <input class="field-input" type="text" id="discAndo_modal_reviewsSub" />
+            </label>
+          </div>
+          <span class="field-label">Avis patients</span>
+          <div id="discAndoReviews" class="disc-dyn-list"></div>
+          <button type="button" class="btn btn--ghost btn--small" data-disc-add="review:ando">+ Avis</button>
+            </div>
+          </details>
+
+          <div class="form-actions" style="margin-top: 20px">
+            <button type="submit" class="btn btn--primary" id="btnSaveHomeDiscover">Enregistrer Découvrez-nous</button>
+          </div>
+        </form>
+          </div>
+        </details>
+
+        <details class="admin-accordion">
+          <summary class="admin-accordion__summary">
+            <span class="admin-accordion__summary-main">Contact — bas de page accueil</span>
+            <span class="admin-accordion__summary-meta">RTDB <code class="pkg-code">chiro/footer</code></span>
+          </summary>
+          <div class="admin-accordion__panel">
+        <form id="formHomeFooter" class="card form home-footer-admin" autocomplete="off">
+          <h2 class="form-section">Contact (bas de page accueil — app)</h2>
+          <p class="page-sub" style="margin-top: -4px">
+            Données RTDB : <code class="pkg-code">chiro/footer</code>. Affiché dans l’app sous « Découvrez-nous ».
+          </p>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">E-mail *</span>
+              <input class="field-input" type="email" name="footerEmail" required placeholder="secretariat@chirotana.com" />
+            </label>
+            <label class="field">
+              <span class="field-label">Téléphone (affiché) *</span>
+              <input class="field-input" type="text" name="footerPhone" required placeholder="+261 38 73 810 16" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Adresse — ligne 1</span>
+            <input class="field-input" type="text" name="footerAddress1" placeholder="10 rue …, ANTANIMENA" />
+          </label>
+          <label class="field">
+            <span class="field-label">Adresse — ligne 2</span>
+            <input class="field-input" type="text" name="footerAddress2" placeholder="Galerie …, AMBATOBE" />
+          </label>
+          <div class="form-actions">
+            <button type="submit" class="btn btn--primary" id="btnSaveHomeFooter">Enregistrer le pied de page</button>
+          </div>
+        </form>
+          </div>
+        </details>
+
+        <details class="admin-accordion">
+          <summary class="admin-accordion__summary">
+            <span class="admin-accordion__summary-main">Paiement — finalisation souscription</span>
+            <span class="admin-accordion__summary-meta">RTDB <code class="pkg-code">chiro/checkoutPayment</code></span>
+          </summary>
+          <div class="admin-accordion__panel">
+        <form id="formHomeCheckoutPayment" class="card form home-checkout-payment-admin" autocomplete="off">
+          <h2 class="form-section">Coordonnées affichées dans l’app</h2>
+          <p class="page-sub" style="margin-top: -4px">
+            Modal « Finaliser ma souscription » : virement bancaire, mobile money, bandeau d’information. Les libellés
+            <strong>Virement bancaire</strong> / <strong>Mobile money</strong> et les boutons d’action restent fixes dans l’app (pas de moyen de paiement supplémentaire).
+          </p>
+
+          <h3 class="form-section form-section--sub">Virement bancaire</h3>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Banque</span>
+              <input class="field-input" type="text" name="checkoutBankName" placeholder="BMOI — …" />
+            </label>
+            <label class="field">
+              <span class="field-label">Titulaire</span>
+              <input class="field-input" type="text" name="checkoutBankHolder" placeholder="Chirotana SARL" />
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">IBAN</span>
+              <input class="field-input" type="text" name="checkoutBankIban" placeholder="MG00 …" />
+            </label>
+            <label class="field">
+              <span class="field-label">BIC</span>
+              <input class="field-input" type="text" name="checkoutBankBic" placeholder="BMOIMGMG" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Consigne référence virement</span>
+            <textarea class="field-input field-textarea" name="checkoutBankReference" rows="2" placeholder="Indiquer &quot;CHIRO + …&quot; en référence"></textarea>
+          </label>
+
+          <h3 class="form-section form-section--sub">Mobile money</h3>
+          <label class="field">
+            <span class="field-label">Numéro à afficher</span>
+            <input class="field-input" type="text" name="checkoutMobileNumber" placeholder="034 …" />
+          </label>
+          <label class="field">
+            <span class="field-label">Texte d’instruction</span>
+            <textarea class="field-input field-textarea" name="checkoutMobileInstruction" rows="3"></textarea>
+            <span class="field-hint">
+              Placeholder optionnel <code class="pkg-code">{{priceLine}}</code> : remplacé dans l’app par le prix du programme (montant + complément du modal package).
+            </span>
+          </label>
+
+          <h3 class="form-section form-section--sub">Bandeau jaune (sous les coordonnées)</h3>
+          <label class="field">
+            <span class="field-label">Texte du disclaimer</span>
+            <textarea class="field-input field-textarea" name="checkoutDisclaimer" rows="5"></textarea>
+          </label>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn--primary" id="btnSaveHomeCheckoutPayment">Enregistrer les infos paiement</button>
+          </div>
+        </form>
+          </div>
+        </details>
+
+        <details class="admin-accordion">
+          <summary class="admin-accordion__summary">
+            <span class="admin-accordion__summary-main">Cartes d'accueil — programmes</span>
+            <span class="admin-accordion__summary-meta">Mobilité, grossesse…</span>
+          </summary>
+          <div class="admin-accordion__panel admin-accordion__panel--flush">
+        <div id="categoriesGrid" class="grid grid--cats">
+          <div class="empty" id="categoriesEmpty">Aucune catégorie configurée.</div>
+        </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- EDIT HOME CATEGORY -->
+      <section id="viewEditCategory" class="view view--edit-category" hidden>
+        <button class="back-link" data-action="back-to-categories">← Retour aux pages d'accueil</button>
+
+        <header class="cat-header">
+          <div class="cat-header__hero">
+            <img id="editCatHero" class="cat-header__hero-img" alt="" />
+            <button
+              class="cat-header__hero-edit"
+              id="btnEditCatHero"
+              type="button"
+              title="Remplacer l'image hero"
+              aria-label="Remplacer l'image hero"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" aria-hidden="true">
+                <path d="M4 7h3l2-2h6l2 2h3v12H4z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                <circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.6"/>
+              </svg>
+              <span>Modifier hero</span>
+            </button>
+            <input type="file" id="editCatHeroFile" accept="image/*" hidden />
+          </div>
+          <div class="cat-header__info">
+            <span class="pill pill--type" id="editCatTypePill"></span>
+            <h1 class="page-title" id="editCatHeading">—</h1>
+            <p class="page-sub" id="editCatKeyHint"></p>
+          </div>
+        </header>
+
+        <form id="formEditCategory" class="card form" autocomplete="off">
+          <h2 class="form-section">Carte d'accueil</h2>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Titre carte</span>
+              <input class="field-input" type="text" name="cardTitle" placeholder="Mobilité & Souplesse" />
+            </label>
+            <label class="field">
+              <span class="field-label">Sous-titre carte</span>
+              <input class="field-input" type="text" name="cardSubtitle" placeholder="Avec Pierre, spécialiste mobilité" />
+            </label>
+          </div>
+
+          <div class="cat-image-row">
+            <span class="field-label">Image carte d'accueil</span>
+            <div class="cat-image-edit">
+              <img id="editCatCardImg" alt="" />
+              <button
+                type="button"
+                class="cat-image-edit__btn"
+                id="btnEditCatCardImg"
+                title="Remplacer l'image carte"
+                aria-label="Remplacer l'image carte"
+              >
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
+                  <path d="M4 7h3l2-2h6l2 2h3v12H4z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                  <circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.6"/>
+                </svg>
+                <span>Modifier</span>
+              </button>
+              <input type="file" id="editCatCardImgFile" accept="image/*" hidden />
+            </div>
+            <span class="field-hint">Si vide, l'app utilise une image locale par défaut.</span>
+          </div>
+
+          <h2 class="form-section">Modal catégorie</h2>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Kicker</span>
+              <input class="field-input" type="text" name="kicker" placeholder="MOBILITÉ & SOUPLESSE" />
+            </label>
+            <label class="field">
+              <span class="field-label">Titre</span>
+              <input class="field-input" type="text" name="title" placeholder="Retrouvez votre liberté de mouvement" />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">Baseline</span>
+            <textarea class="field-input field-textarea" name="baseline" rows="2"></textarea>
+          </label>
+          <label class="field">
+            <span class="field-label">Description</span>
+            <textarea class="field-input field-textarea" name="description" rows="4"></textarea>
+          </label>
+
+          <h2 class="form-section">Bénéfices</h2>
+          <div id="editCatBenefits" class="cat-benefits"></div>
+          <div>
+            <button type="button" class="btn btn--ghost btn--small" id="btnAddBenefit">+ Ajouter un bénéfice</button>
+          </div>
+
+          <h2 class="form-section">Praticien</h2>
+          <div class="form-row">
+            <label class="field">
+              <span class="field-label">Nom</span>
+              <input class="field-input" type="text" name="practitionerName" placeholder="Pierre Monin" />
+            </label>
+            <label class="field">
+              <span class="field-label">Rôle</span>
+              <input class="field-input" type="text" name="practitionerRole" placeholder="Spécialiste mobilité" />
+            </label>
+          </div>
+
+          <div class="cat-image-row">
+            <span class="field-label">Avatar du praticien</span>
+            <div class="cat-image-edit cat-image-edit--avatar">
+              <img id="editCatAvatarImg" alt="" />
+              <button
+                type="button"
+                class="cat-image-edit__btn"
+                id="btnEditCatAvatarImg"
+                title="Remplacer l'avatar"
+                aria-label="Remplacer l'avatar"
+              >
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
+                  <path d="M4 7h3l2-2h6l2 2h3v12H4z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                  <circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.6"/>
+                </svg>
+                <span>Modifier</span>
+              </button>
+              <input type="file" id="editCatAvatarImgFile" accept="image/*" hidden />
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn--ghost" data-action="back-to-categories">Annuler</button>
+            <button type="submit" class="btn btn--primary" id="btnSaveCategory">Enregistrer</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- SUBSCRIPTIONS LIST -->
+      <section id="viewSubscriptions" class="view view--subscriptions" hidden>
+        <div class="section-head">
+          <div>
+            <h1 class="page-title">Souscriptions</h1>
+            <p class="page-sub">
+              Liste de toutes les demandes de souscription. Bascule le toggle « Payé » dès
+              que le paiement est reçu pour activer l'accès au programme côté app.
+            </p>
+          </div>
+        </div>
+
+        <div class="filters">
+          <button class="chip chip--active" data-sub-filter="all">Toutes</button>
+          <button class="chip" data-sub-filter="pending">À valider</button>
+          <button class="chip" data-sub-filter="paid">Payées</button>
+        </div>
+
+        <div class="subs-table" id="subsTable">
+          <div class="subs-table__head">
+            <div class="subs-col subs-col--user">Utilisateur</div>
+            <div class="subs-col subs-col--program">Programme</div>
+            <div class="subs-col subs-col--phone">Téléphone</div>
+            <div class="subs-col subs-col--method">Moyen</div>
+            <div class="subs-col subs-col--date">Date</div>
+            <div class="subs-col subs-col--paid">Payé</div>
+          </div>
+          <div class="subs-table__body" id="subsTableBody"></div>
+          <div class="empty" id="subsEmpty">Aucune souscription pour le moment.</div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- VIDEO UPLOAD MODAL -->
+    <div id="uploadModal" class="modal" hidden>
+      <div class="modal__panel">
+        <header class="modal__head">
+          <h2 id="uploadModalTitle">Vidéo</h2>
+          <button class="modal__close" data-action="close-upload-modal" aria-label="Fermer">×</button>
+        </header>
+        <form id="formUploadVideo" class="form">
+          <input type="hidden" name="programId" />
+          <input type="hidden" name="day" />
+          <input type="hidden" name="periode" />
+
+          <label class="field">
+            <span class="field-label">Titre de la vidéo</span>
+            <input class="field-input" type="text" name="titre" required placeholder="Mobilité cervicale" />
+          </label>
+
+          <label class="field">
+            <span class="field-label">Fichier vidéo</span>
+            <input class="field-input field-file" type="file" name="videoFile" accept="video/*" required />
+            <span class="field-hint">Sera uploadée vers Cloudflare Stream.</span>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Vignette (optionnel)</span>
+            <input class="field-input field-file" type="file" name="vignetteFile" accept="image/*" />
+            <span class="field-hint">Si vide, l'app utilisera la vignette Cloudflare par défaut.</span>
+          </label>
+
+          <div id="uploadProgressBlock" class="upload-progress" hidden>
+            <div id="uploadProgressLabel" class="upload-progress__label">Préparation…</div>
+            <div class="upload-progress__bar"><span id="uploadProgressFill"></span></div>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn--ghost" data-action="close-upload-modal">Annuler</button>
+            <button type="submit" class="btn btn--primary" id="btnUploadVideo">Uploader</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- TOAST -->
+    <div id="toast" class="toast" hidden></div>
+
+    <script type="module" src="./admin.js?v=14"></script>
+  </body>
+</html>

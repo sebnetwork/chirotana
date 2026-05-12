@@ -1,0 +1,35 @@
+{
+  "title": "Découvrez-nous",
+  "tiles": [
+    {
+      "kind": "photo",
+      "name": "Pierre Monin",
+      "role": "Spécialiste en mobilité",
+      "imageUrl": "",
+      "fallbackAsset": "pierre"
+    },
+    {
+      "kind": "text",
+      "tint": "mint",
+      "title": "Précis et adaptable",
+      "body": "Des soins ajustés en moins de 72h. Un accompagnement qui s'adapte à votre rythme.",
+      "modalKey": "pierre",
+      "large": false
+    },
+    {
+      "kind": "text",
+      "tint": "lavender",
+      "title": "Approche humaine",
+      "body": "Des protocoles clairs, bienveillants et efficaces pour toute la famille.",
+      "modalKey": "ando",
+      "large": true
+    },
+    {
+      "kind": "photo",
+      "name": "Ando Andriantsitohaina",
+      "role": "Spécialiste grossesse & allaitement",
+      "imageUrl": "",
+      "fallbackAsset": "ando"
+    }
+  ]
+}

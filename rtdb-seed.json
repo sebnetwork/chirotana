@@ -1,0 +1,96 @@
+{
+  "programs": {
+    "prog-mobilite-cervicale": {
+      "titre": "Programme mobilité cervicale",
+      "photo": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/thumbnails/thumbnail.jpg",
+      "duree_jours": 7,
+      "type": "mobilite",
+      "jours": {
+        "1": {
+          "matin": {
+            "titre": "Mobilité Cervicale",
+            "duree_minutes": 8,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          },
+          "soir": {
+            "titre": "Soulagement des Lombaires",
+            "duree_minutes": 10,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          }
+        },
+        "2": {
+          "matin": {
+            "titre": "Renforcement du Dos",
+            "duree_minutes": 15,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          },
+          "soir": {
+            "titre": "Souplesse du Genou",
+            "duree_minutes": 12,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          }
+        },
+        "3": {
+          "matin": {
+            "titre": "Mobilité de la Hanche",
+            "duree_minutes": 10,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          },
+          "soir": {
+            "titre": "Mobilité Cervicale",
+            "duree_minutes": 8,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          }
+        },
+        "4": {
+          "matin": {
+            "titre": "Soulagement des Lombaires",
+            "duree_minutes": 10,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          },
+          "soir": {
+            "titre": "Renforcement du Dos",
+            "duree_minutes": 15,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          }
+        },
+        "5": {
+          "matin": {
+            "titre": "Souplesse du Genou",
+            "duree_minutes": 12,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          },
+          "soir": {
+            "titre": "Mobilité de la Hanche",
+            "duree_minutes": 10,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          }
+        },
+        "6": {
+          "matin": {
+            "titre": "Mobilité Cervicale",
+            "duree_minutes": 8,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          },
+          "soir": {
+            "titre": "Soulagement des Lombaires",
+            "duree_minutes": 10,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          }
+        },
+        "7": {
+          "matin": {
+            "titre": "Renforcement du Dos",
+            "duree_minutes": 15,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          },
+          "soir": {
+            "titre": "Mobilité de la Hanche",
+            "duree_minutes": 10,
+            "videoUrl": "https://customer-0y4mrzs9d3un1b46.cloudflarestream.com/541772989c27e2afcf179fabbf15c298/watch"
+          }
+        }
+      }
+    }
+  }
+}

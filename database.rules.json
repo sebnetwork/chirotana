@@ -1,0 +1,22 @@
+{
+  "rules": {
+    "chiro": {
+      "programs": {
+        ".read": true,
+        ".write": true
+      },
+      "checkoutPayment": {
+        ".read": true,
+        ".write": true
+      },
+      "users": {
+        ".read": true,
+        ".write": true
+      },
+      "whatsapp": {
+        ".read": true,
+        ".write": true
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "bullets": [
+    "14 vidéos Matin / Soir",
+    "Suivis de votre progression",
+    "1 appareil uniquement"
+  ],
+  "prescribedLineTemplate": "Exercices adaptés prescrits par {{name}}",
+  "priceValue": "120.000 Ar",
+  "priceHint": "pour 10 jours",
+  "footerPrefix": "Programmes et exercices effectués par",
+  "subscribeButtonLabel": "Souscrire",
+  "closeButtonLabel": "Fermer",
+  "avatarUrlByType": {
+    "mobilite": "",
+    "femme-enceinte": ""
+  }
+}

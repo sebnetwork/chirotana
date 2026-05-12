@@ -1,0 +1,10 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // V1 — sans auth. À durcir : `allow write: if request.auth != null && request.auth.token.email in [...];`
+    match /chiro/{allPaths=**} {
+      allow read: if true;
+      allow write: if true;
+    }
+  }
+}

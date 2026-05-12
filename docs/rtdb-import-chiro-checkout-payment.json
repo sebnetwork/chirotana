@@ -1,0 +1,10 @@
+{
+  "bankName": "BMOI — Banque Malgache de l’Océan Indien",
+  "bankHolder": "Chirotana SARL",
+  "bankIban": "MG00 0050 0001 2345 6789 0001 21",
+  "bankBic": "BMOIMGMG",
+  "bankReferenceLine": "Indiquer \"CHIRO + numéro de téléphone\" en référence",
+  "mobileNumber": "03427 348 52",
+  "mobileInstruction": "Envoie {{priceLine}} à ce numéro et indique ton numéro de téléphone en référence du paiement.",
+  "disclaimer": "La validation peut prendre jusqu’à 1 h après la réception du paiement, uniquement pendant les heures ouvrables. En dehors de ces créneaux (soirs, week-ends et jours fériés), le traitement reprend à la prochaine reprise d’activité et le délai peut être plus long."
+}

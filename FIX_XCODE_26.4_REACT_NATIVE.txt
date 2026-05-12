@@ -1,0 +1,178 @@
+============================================================
+PROMPT - Fix build iOS React Native après upgrade Xcode 26.4
+============================================================
+
+Contexte
+--------
+Je viens d'upgrader Xcode (version 26.4 / Apple clang 21) et ma
+build iOS React Native ne passe plus. Mon projet utilise CocoaPods
+(Podfile classique), New Architecture activée, Hermes activé.
+Je suis sur React Native 0.7x ou 0.8x (fmt embarqué en 11.0.2).
+
+J'observe deux familles d'erreurs de compilation, l'une après
+l'autre.
+
+------------------------------------------------------------
+ERREUR 1 - fmt / consteval
+------------------------------------------------------------
+
+Symptôme dans Xcode (target "fmt", fichier format-inl.h) :
+
+    Call to consteval function
+    'fmt::basic_format_string<char, ...>::basic_format_string<...>'
+    is not a constant expression
+
+Plusieurs occurrences (3 à 5 selon les versions), toutes dans la
+pod fmt, déclenchées dès qu'un autre code appelle fmt::format
+ou FMT_STRING.
+
+Cause :
+- Apple clang 21 (livré avec Xcode 26.4) renforce la validation
+  des fonctions C++20 `consteval`.
+- fmt 11.0.2 (embarqué par défaut par RN 0.7x/0.8x) détecte mal
+  le support `consteval` et génère du code que ce nouveau clang
+  refuse comme "non constant expression".
+- Bug upstream tracké :
+  https://github.com/facebook/react-native/issues/55601
+  https://github.com/fmtlib/fmt/issues/4740
+
+Fix : forcer la pod fmt à compiler en C++17 (le reste du projet
+reste en C++20). Dans ios/Podfile, dans le bloc post_install :
+
+    installer.pods_project.targets.each do |target|
+      if target.name == 'fmt'
+        target.build_configurations.each do |config|
+          config.build_settings['CLANG_CXX_LANGUAGE_STANDARD'] = 'c++17'
+        end
+      end
+    end
+
+------------------------------------------------------------
+ERREUR 2 - Sandbox rsync deny sur hermes.framework
+------------------------------------------------------------
+
+Symptôme dans Xcode :
+
+    Sandbox: rsync(...) deny(1) file-read-data  /Users/.../DerivedData/...
+    Sandbox: rsync(...) deny(1) file-write-create /Users/.../DerivedData/...
+    mkstempat: 'hermes.framework/.hermes.XXXXX': Operation not permitted
+    hermes.framework/hermes: utimensat (2): No such file or directory
+    rsync_set_metadata / rsync_downloader / rsync_receiver / rsync_sender
+
+Phase de build qui échoue :
+    [CP-User][Hermes] Replace Hermes for the right configuration
+
+Cause :
+- Depuis Xcode 15, le réglage `ENABLE_USER_SCRIPT_SANDBOXING` est
+  activé par défaut.
+- Le script CocoaPods qui copie hermes.framework via `rsync`
+  n'a pas accès au DerivedData -> il échoue.
+
+Fix : désactiver la sandbox des scripts utilisateur sur le projet
+app ET sur tous les pods. Toujours dans ios/Podfile, post_install :
+
+    installer.pods_project.targets.each do |target|
+      target.build_configurations.each do |config|
+        config.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
+      end
+    end
+
+    user_project_path = File.expand_path('<NomProjet>.xcodeproj', __dir__)
+    user_project = Xcodeproj::Project.open(user_project_path)
+    user_project.targets.each do |target|
+      target.build_configurations.each do |config|
+        config.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
+      end
+    end
+    user_project.build_configurations.each do |config|
+      config.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
+    end
+    user_project.save
+
+(remplacer <NomProjet> par le nom du .xcodeproj)
+
+------------------------------------------------------------
+Podfile final (extrait)
+------------------------------------------------------------
+
+  post_install do |installer|
+    react_native_post_install(
+      installer,
+      config[:reactNativePath],
+      :mac_catalyst_enabled => false,
+    )
+
+    # Fix 1 : Xcode 26.4 + fmt 11.0.2 -> erreurs consteval
+    installer.pods_project.targets.each do |target|
+      if target.name == 'fmt'
+        target.build_configurations.each do |config|
+          config.build_settings['CLANG_CXX_LANGUAGE_STANDARD'] = 'c++17'
+        end
+      end
+    end
+
+    # Fix 2 : Xcode 15+ User Script Sandboxing -> rsync deny sur Hermes
+    installer.pods_project.targets.each do |target|
+      target.build_configurations.each do |config|
+        config.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
+      end
+    end
+
+    user_project_path = File.expand_path('<NomProjet>.xcodeproj', __dir__)
+    user_project = Xcodeproj::Project.open(user_project_path)
+    user_project.targets.each do |target|
+      target.build_configurations.each do |config|
+        config.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
+      end
+    end
+    user_project.build_configurations.each do |config|
+      config.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
+    end
+    user_project.save
+  end
+
+------------------------------------------------------------
+Procédure d'application
+------------------------------------------------------------
+
+1. Modifier ios/Podfile comme ci-dessus (remplacer <NomProjet>).
+2. cd ios && pod install
+3. Dans Xcode, Product -> Clean Build Folder (Shift+Cmd+K).
+4. Optionnel mais sain : supprimer aussi
+   ~/Library/Developer/Xcode/DerivedData/<NomProjet>-*
+5. Rebuild (Cmd+B ou Cmd+R).
+
+------------------------------------------------------------
+Vérifications post-fix
+------------------------------------------------------------
+
+- ios/Pods/Pods.xcodeproj/project.pbxproj contient
+  CLANG_CXX_LANGUAGE_STANDARD = "c++17" pour la cible fmt
+  (Debug + Release).
+- ios/Pods/Pods.xcodeproj/project.pbxproj contient
+  ENABLE_USER_SCRIPT_SANDBOXING = NO sur toutes les cibles.
+- ios/<NomProjet>.xcodeproj/project.pbxproj contient
+  ENABLE_USER_SCRIPT_SANDBOXING = NO (au minimum 4 occurrences :
+  project Debug, project Release, target Debug, target Release).
+
+------------------------------------------------------------
+A retirer plus tard
+------------------------------------------------------------
+
+- Le fix fmt -> C++17 pourra être retiré quand React Native
+  embarquera fmt >= 12.1.0 (corrigé upstream) ou quand Apple
+  corrigera le bug clang.
+- Le fix ENABLE_USER_SCRIPT_SANDBOXING = NO peut rester ; il
+  pourra éventuellement être levé si CocoaPods rend ses scripts
+  rsync compatibles avec la sandbox d'Xcode.
+
+------------------------------------------------------------
+Demande à l'IA
+------------------------------------------------------------
+
+Applique exactement ces deux fixes dans le ios/Podfile de ce
+projet, lance "cd ios && pod install", puis vérifie que
+ENABLE_USER_SCRIPT_SANDBOXING = NO et CLANG_CXX_LANGUAGE_STANDARD
+= "c++17" (sur fmt) sont bien présents dans les pbxproj générés.
+Préviens-moi si le projet n'utilise pas fmt 11.0.2 ou si Hermes
+est désactivé : dans ce cas un seul des deux fixes suffira.
