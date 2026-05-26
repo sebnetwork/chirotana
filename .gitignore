@@ -69,6 +69,11 @@ yarn-error.log
 # Firebase — ne pas versionner les clés (copier firebasePrivate.example.ts)
 src/config/firebasePrivate.ts
 
+# Firebase iOS — télécharger depuis la console (voir GoogleService-Info.plist.example)
+GoogleService-Info.plist
+**/GoogleService-Info.plist
+!**/GoogleService-Info.plist.example
+
 # Firebase CLI / Functions
 functions/node_modules/
 .firebase/
