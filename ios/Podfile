@@ -17,6 +17,13 @@ end
 target 'PadelProject' do
   config = use_native_modules!
 
+  # Firebase natif (token APNs → Realtime Database listToken, configuré dans AppDelegate.swift)
+  pod 'GoogleUtilities', :modular_headers => true
+  pod 'leveldb-library', :modular_headers => true
+  pod 'FirebaseAppCheckInterop', :modular_headers => true
+  pod 'FirebaseCore', :modular_headers => true
+  pod 'FirebaseDatabase', :modular_headers => true
+
   use_react_native!(
     :path => config[:reactNativePath],
     # An absolute path to your application root.

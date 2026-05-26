@@ -4,6 +4,11 @@
  * chiro/programs/{programId}/
  *   titre, photo, duree_jours, type
  *   jours/{1..N}/{matin|soir}/{titre, duree_minutes, videoUrl, vignette?}
+ *
+ * Variante « plat » (grossesse / allaitement) :
+ *   structure: "flat"
+ *   videos/{pushId}/{titre, duree_minutes, videoUrl, vignette?}
+ *   Progression côté app : clés de slot `flat_{pushId}` dans souscriptions/.../slotsPercent.
  */
 import { ref, onValue, type Unsubscribe } from 'firebase/database';
 
@@ -36,10 +41,35 @@ export type Program = {
   photo: string;
   duree_jours: number;
   type: ProgramType;
+  /** Si `flat`, les vidéos sont dans `videos` (pas de grille jour matin/soir). */
+  structure?: string;
+  /** Vidéos libres (clés Firebase push), sans ordre imposé côté métier. */
+  videos?: Record<string, ProgramVideo>;
   jours: Record<string, ProgramDay>;
   /** Contenu du modal « package » avant souscription (défauts si absent en RTDB). */
   subscriptionPackageModal: SubscriptionPackageModalConfig;
 };
+
+/** Préfixe des clés de progression pour les programmes `structure === "flat"`. */
+export const FLAT_SLOT_PREFIX = 'flat_';
+
+export function flatSlotKey(videoKey: string): string {
+  return `${FLAT_SLOT_PREFIX}${videoKey}`;
+}
+
+export function isProgramFlat(program: Program): boolean {
+  return program.structure === 'flat';
+}
+
+function normalizeVideos(raw: unknown): Record<string, ProgramVideo> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, ProgramVideo> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object') continue;
+    out[k] = normalizeProgramVideo(v);
+  }
+  return out;
+}
 
 const PROGRAMS_PATH = 'chiro/programs';
 
@@ -130,12 +160,15 @@ function normalizeProgram(id: string, raw: any): Program | null {
     raw.subscriptionPackageModal && typeof raw.subscriptionPackageModal === 'object'
       ? (raw.subscriptionPackageModal as Record<string, unknown>)
       : null;
+  const structureRaw = String(raw.structure ?? '').trim();
   return {
     id,
     titre: String(raw.titre ?? ''),
     photo: String(raw.photo ?? ''),
     duree_jours: Number(raw.duree_jours ?? 0),
     type: String(raw.type ?? '') as ProgramType,
+    structure: structureRaw || undefined,
+    videos: normalizeVideos(raw.videos),
     jours: normalizeJours(raw.jours),
     subscriptionPackageModal: mergeSubscriptionPackageModal(subRaw),
   };
@@ -164,10 +197,32 @@ export function subscribeToPrograms(
   );
 }
 
-/** Liste ordonnée des numéros de jours d'un programme. */
+/** Liste ordonnée des numéros de jours d'un programme (vide si programme « plat »). */
 export function getDayNumbers(program: Program): number[] {
+  if (isProgramFlat(program)) return [];
   return Object.keys(program.jours)
     .map((k) => Number(k))
     .filter((n) => Number.isFinite(n))
     .sort((a, b) => a - b);
+}
+
+export type MainThemeFilter = 'mobilite' | 'femme-enceinte';
+
+/** Filtre thèmes accueil : grossesse + allaitement avec femme-enceinte. */
+export function programMatchesMainTheme(program: Program, theme: MainThemeFilter): boolean {
+  if (theme === 'mobilite') return program.type === 'mobilite';
+  return (
+    program.type === 'femme-enceinte' ||
+    program.type === 'grossesse' ||
+    program.type === 'allaitement'
+  );
+}
+
+/** Entrées `videos` pour l’UI (tri des clés uniquement). */
+export function listFlatVideoEntries(program: Program): { key: string; video: ProgramVideo }[] {
+  if (!isProgramFlat(program)) return [];
+  const vids = program.videos ?? {};
+  return Object.entries(vids)
+    .map(([key, video]) => ({ key, video }))
+    .sort((a, b) => a.key.localeCompare(b.key, 'fr'));
 }

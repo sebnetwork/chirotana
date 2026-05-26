@@ -7,7 +7,8 @@
  *     paid (false par défaut, basculé manuellement à true par l'admin
  *           une fois le virement / mobile money reçu),
  *     date (ISO string),
- *     status ('pending')
+ *     paidAt (ISO string, défini par l'admin à l'activation),
+ *     status ('pending' | 'paid' | 'expired')
  *
  * On écrit côté client UNIQUEMENT pour `paid = false`. La validation (`paid = true`)
  * sera faite par l'admin (ou plus tard une cloud function).
@@ -27,7 +28,9 @@ export type SubscriptionRecord = {
   paymentMethod: PaymentMethod;
   paid: boolean;
   date: string;
-  status: 'pending' | 'paid';
+  status: 'pending' | 'paid' | 'expired';
+  paidAt?: string;
+  expiredAt?: string;
 };
 
 export async function createSubscriptionRequest(params: {

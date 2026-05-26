@@ -1,7 +1,15 @@
 {
   "rules": {
+    "listToken": {
+      ".read": true,
+      ".write": true
+    },
     "chiro": {
       "programs": {
+        ".read": true,
+        ".write": true
+      },
+      "exercices": {
         ".read": true,
         ".write": true
       },
@@ -14,6 +22,10 @@
         ".write": true
       },
       "whatsapp": {
+        ".read": true,
+        ".write": true
+      },
+      "app_active": {
         ".read": true,
         ".write": true
       }

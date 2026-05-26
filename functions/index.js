@@ -7,6 +7,8 @@
  *  - deleteCloudflareVideo : supprime une vidéo Cloudflare par son `uid` (idempotent).
  *  - updateCloudflareThumbnailTimestamp : règle `thumbnailTimestampPct` sur une vidéo
  *    (0 = 1ère frame, 0.5 = milieu, 1 = dernière frame).
+ *  - expireSubscriptionsDaily : chaque nuit à minuit (Antananarivo), passe en `expired`
+ *    les souscriptions `paid` dont paidAt + duree jours est dépassé.
  *
  * ⚠️ V1 sans Firebase Auth — toute personne ayant l'URL de l'admin peut appeler
  * ces endpoints et donc déclencher des uploads sur ton compte Cloudflare.
@@ -18,9 +20,16 @@
  *   firebase functions:secrets:set CLOUDFLARE_API_TOKEN
  */
 
+const admin = require('firebase-admin');
 const { onCall, HttpsError } = require('firebase-functions/v2/https');
+const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { defineSecret } = require('firebase-functions/params');
 const { setGlobalOptions } = require('firebase-functions/v2');
+const { collectExpiryUpdates } = require('./subscriptionExpiry');
+
+if (!admin.apps.length) {
+  admin.initializeApp();
+}
 
 const CLOUDFLARE_ACCOUNT_ID = defineSecret('CLOUDFLARE_ACCOUNT_ID');
 const CLOUDFLARE_API_TOKEN = defineSecret('CLOUDFLARE_API_TOKEN');
@@ -194,3 +203,30 @@ exports.deleteCloudflareVideo = onCall(COMMON_OPTS, async (request) => {
   }
   return { ok: true };
 });
+
+/**
+ * Tous les jours à minuit (Indian/Antananarivo) : passe en `expired` les souscriptions
+ * `status: paid` dont paidAt + duree jours est dépassé.
+ */
+exports.expireSubscriptionsDaily = onSchedule(
+  {
+    schedule: '0 0 * * *',
+    timeZone: 'Indian/Antananarivo',
+    region: 'us-central1',
+  },
+  async () => {
+    const db = admin.database();
+    const snap = await db.ref('chiro/users').once('value');
+    const users = snap.val() ?? {};
+    const now = new Date();
+    const { updates, expiredCount } = collectExpiryUpdates(users, now);
+
+    if (Object.keys(updates).length === 0) {
+      console.log('[expireSubscriptionsDaily] Aucune souscription à expirer.');
+      return;
+    }
+
+    await db.ref().update(updates);
+    console.log(`[expireSubscriptionsDaily] ${expiredCount} souscription(s) expirée(s).`);
+  },
+);

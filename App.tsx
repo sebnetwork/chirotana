@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  Appearance,
   Dimensions,
   Easing,
   Image,
@@ -23,8 +24,15 @@ import Video from 'react-native-video';
 
 import { CloudflareDurationProbe, CloudflareVideoPlayer } from './src/components/CloudflareVideoPlayer';
 import { AuthModal } from './src/components/AuthModal';
+import { DeleteAccountModal } from './src/components/DeleteAccountModal';
+import { NetworkOfflineModal } from './src/components/NetworkOfflineModal';
+import { useNetworkStatus } from './src/hooks/useNetworkStatus';
 import {
   getDayNumbers,
+  flatSlotKey,
+  isProgramFlat,
+  listFlatVideoEntries,
+  programMatchesMainTheme,
   resolveProgramVideoCoverUri,
   type Program,
   type ProgramVideo,
@@ -49,10 +57,14 @@ import {
   cancelPendingSubscription,
   computeProgramProgress,
   updateSlotCursor,
+  type AttributedExerciseRef,
   type ProgramProgress,
 } from './src/services/userProgress';
 import { useUserProgress } from './src/services/useUserProgress';
+import { useExercisesCatalog, type LibraryExercise } from './src/services/useExercisesCatalog';
 import { useChiroWhatsapp } from './src/services/useChiroWhatsapp';
+import { useChiroAppActive } from './src/services/useChiroAppActive';
+import { useDeviceSignatureMismatch } from './src/services/useDeviceSignatureMismatch';
 import { useAuth } from './src/services/useAuth';
 import { logout } from './src/services/auth';
 import { bootstrapImageCache, rememberAndPrefetch } from './src/services/imageCache';
@@ -160,8 +172,31 @@ function App() {
   const { categories: homeCategories } = useHomeCategories();
   const { footer: homeFooterContact } = useHomeFooter();
   const { discover: homeDiscover } = useHomeDiscover();
-  const { user } = useAuth();
+  const { user, initializing: authInitializing } = useAuth();
+  const { attributedExercises, loading: exercisesUserProgLoading } = useUserProgress(user?.uid ?? null);
+  const { waUrl: chiroWhatsappUrl } = useChiroWhatsapp();
+  const { appActive, rtdbReady: appActiveRtdbReady } = useChiroAppActive();
+  const maintenanceMode = appActiveRtdbReady && !appActive;
+  const {
+    mismatch: signatureDeviceMismatch,
+    shouldShowModal: deviceSigMismatch,
+    acknowledge: acknowledgeDeviceSigMismatch,
+  } = useDeviceSignatureMismatch(user?.uid ?? null, !authInitializing);
+  const showDeviceSignatureModal = deviceSigMismatch && !authModalVisible;
   const [paymentProgram, setPaymentProgram] = useState<Program | null>(null);
+  const { isConnected: networkConnected, retryCountdown, isReconnecting } = useNetworkStatus();
+  const showNetworkOfflineModal = networkConnected === false;
+
+  const openChiroWhatsapp = () => {
+    if (chiroWhatsappUrl) {
+      Linking.openURL(chiroWhatsappUrl).catch(() => {});
+      return;
+    }
+    Alert.alert(
+      'Contact',
+      'Le numéro WhatsApp est indisponible pour le moment. Réessaie plus tard.',
+    );
+  };
   const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
     setAuthModalInitialMode(mode);
     setAuthModalVisible(true);
@@ -169,6 +204,12 @@ function App() {
 
   useEffect(() => {
     bootstrapImageCache();
+  }, []);
+
+  useEffect(() => {
+    if (typeof Appearance.setColorScheme === 'function') {
+      Appearance.setColorScheme('light');
+    }
   }, []);
 
   useEffect(() => {
@@ -249,20 +290,30 @@ function App() {
         <ProgramsPage
           onRequestAuth={() => openAuthModal('signin')}
           onPaymentRequest={(program) => setPaymentProgram(program)}
+          signatureDeviceMismatch={signatureDeviceMismatch}
         />
       )}
 
       {activeTab === 'exercises' && (
-        <View style={[styles.blankScreen, { paddingBottom: TAB_BAR_HEIGHT + 24 }]}>
-          <Text style={styles.blankTitle}>Mes Exercices</Text>
-        </View>
+        <ExercisesPage
+          signatureDeviceMismatch={signatureDeviceMismatch}
+          attributedExercises={attributedExercises}
+          userProgLoading={exercisesUserProgLoading}
+        />
       )}
 
       {activeTab === 'account' && (
-        <AccountPage onRequestAuth={() => openAuthModal('signin')} />
+        <AccountPage
+          onRequestAuth={() => openAuthModal('signin')}
+          signatureDeviceMismatch={signatureDeviceMismatch}
+        />
       )}
 
-      <BottomNav activeTab={activeTab} onChangeTab={setActiveTab} />
+      <BottomNav
+        activeTab={activeTab}
+        onChangeTab={setActiveTab}
+        exerciseBadgeCount={user ? attributedExercises.length : 0}
+      />
 
       <AuthModal
         visible={authModalVisible}
@@ -301,6 +352,65 @@ function App() {
           }}
         />
       ) : null}
+
+      <Modal
+        visible={showDeviceSignatureModal}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={acknowledgeDeviceSigMismatch}
+      >
+        <View style={styles.dsmBackdrop}>
+          <View style={styles.dsmPanel}>
+            <Text style={styles.dsmTitle}>Accès sur un autre appareil</Text>
+            <Text style={styles.dsmBody}>
+              Tes souscriptions actives sont liées à un autre appareil. Elles ne sont pas
+              disponibles sur celui-ci avec ce compte. Pour toute question, contacte-nous.
+            </Text>
+            <TouchableOpacity
+              style={styles.dsmBtnPrimary}
+              activeOpacity={0.88}
+              onPress={acknowledgeDeviceSigMismatch}
+            >
+              <Text style={styles.dsmBtnPrimaryText}>C&apos;est compris</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.dsmBtnWhatsapp}
+              activeOpacity={0.88}
+              onPress={openChiroWhatsapp}
+            >
+              <Text style={styles.dsmBtnWhatsappText}>Nous contacter</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={maintenanceMode}
+        animationType="fade"
+        presentationStyle="fullScreen"
+        statusBarTranslucent
+        onRequestClose={() => {}}
+      >
+        <View style={styles.maintRoot}>
+          <StatusBar barStyle="light-content" backgroundColor={COLORS.primary} />
+          <Image source={require('./assets/logo.png')} style={styles.maintLogo} resizeMode="contain" />
+          <Text style={styles.maintTitle}>Application en maintenance</Text>
+          <Text style={styles.maintBody}>
+            L&apos;application est momentanément indisponible. Réessaie plus tard ou contacte-nous sur
+            WhatsApp.
+          </Text>
+          <TouchableOpacity style={styles.maintBtn} activeOpacity={0.88} onPress={openChiroWhatsapp}>
+            <Text style={styles.maintBtnText}>Nous contacter</Text>
+          </TouchableOpacity>
+        </View>
+      </Modal>
+
+      <NetworkOfflineModal
+        visible={showNetworkOfflineModal}
+        retryCountdown={retryCountdown}
+        isReconnecting={isReconnecting}
+      />
     </View>
   );
 }
@@ -585,18 +695,21 @@ function HomeCategoryModal({
   );
   const { programs } = usePrograms();
   const { user } = useAuth();
-  const { subscriptionsByProgram, pendingSubscriptionByProgram } = useUserProgress(
-    user?.uid ?? null,
-  );
+  const {
+    subscriptionsByProgram,
+    pendingSubscriptionByProgram,
+    expiredSubscriptionByProgram,
+  } = useUserProgress(user?.uid ?? null);
   const { waUrl: chiroWhatsappUrl } = useChiroWhatsapp();
   const [packageProgram, setPackageProgram] = useState<Program | null>(null);
 
   const themePrograms = useMemo(
-    () => programs.filter((p) => p.type === content.programType),
+    () => programs.filter((p) => programMatchesMainTheme(p, content.programType)),
     [programs, content.programType],
   );
 
   const handleSubscribePress = (program: Program) => {
+    if (computeProgramProgress(program, undefined).existingSlotCount === 0) return;
     if (!user) {
       onRequestAuth();
       return;
@@ -689,12 +802,18 @@ function HomeCategoryModal({
                   !!user &&
                   !isSubscribed &&
                   Boolean(pendingSubscriptionByProgram[p.id]);
+                const isExpired =
+                  !!user &&
+                  !isSubscribed &&
+                  !isPending &&
+                  Boolean(expiredSubscriptionByProgram[p.id]);
                 return (
                   <HomeCategoryProgramCard
                     key={p.id}
                     program={p}
                     subscribed={isSubscribed}
                     subscriptionPending={isPending}
+                    subscriptionExpired={isExpired}
                     whatsappUrl={chiroWhatsappUrl}
                     isAuthenticated={!!user}
                     onSubscribe={() => handleSubscribePress(p)}
@@ -726,6 +845,7 @@ function HomeCategoryProgramCard({
   program,
   subscribed,
   subscriptionPending,
+  subscriptionExpired,
   whatsappUrl,
   isAuthenticated,
   onSubscribe,
@@ -733,12 +853,14 @@ function HomeCategoryProgramCard({
   program: Program;
   subscribed: boolean;
   subscriptionPending: boolean;
+  subscriptionExpired: boolean;
   whatsappUrl: string | null;
   isAuthenticated: boolean;
   onSubscribe: () => void;
 }) {
   const photoUri = program.photo?.trim() ?? '';
   const isRemote = photoUri.length > 0;
+  const noVideos = computeProgramProgress(program, undefined).existingSlotCount === 0;
 
   useEffect(() => {
     if (isRemote) rememberAndPrefetch(photoUri);
@@ -758,13 +880,21 @@ function HomeCategoryProgramCard({
   const buttonLabel = subscribed
     ? 'Souscription en cours'
     : subscriptionPending
-      ? 'Contacter nous'
-      : isAuthenticated
-        ? 'Souscrire'
-        : 'Se connecter pour souscrire';
+      ? 'Nous contacter'
+      : noVideos
+        ? 'Bientôt disponible'
+        : subscriptionExpired
+          ? isAuthenticated
+            ? 'Souscrire à nouveau'
+            : 'Se connecter pour souscrire à nouveau'
+          : isAuthenticated
+            ? 'Souscrire'
+            : 'Se connecter pour souscrire';
 
   const showPendingPill = subscriptionPending && !subscribed;
   const showActivePill = subscribed && !subscriptionPending;
+  const showExpiredPill = subscriptionExpired && !subscribed && !subscriptionPending;
+  const comingSoon = noVideos && !subscribed && !subscriptionPending && !subscriptionExpired;
 
   return (
     <View style={styles.hcProgCard}>
@@ -788,6 +918,11 @@ function HomeCategoryProgramCard({
             <Text style={styles.hcProgPillPendingText}>En attente de validation</Text>
           </View>
         ) : null}
+        {showExpiredPill ? (
+          <View style={styles.hcProgPillExpired}>
+            <Text style={styles.hcProgPillExpiredText}>Expiré</Text>
+          </View>
+        ) : null}
       </View>
       <View style={styles.hcProgBody}>
         <Text style={styles.hcProgTitle}>{program.titre}</Text>
@@ -808,16 +943,24 @@ function HomeCategoryProgramCard({
             styles.hcProgBtn,
             subscribed && styles.hcProgBtnSubscribed,
             subscriptionPending && !subscribed && styles.hcProgBtnContact,
+            comingSoon && styles.hcProgBtnComingSoon,
           ]}
-          activeOpacity={0.88}
-          disabled={subscribed}
-          onPress={subscriptionPending && !subscribed ? openWhatsapp : onSubscribe}
+          activeOpacity={comingSoon ? 1 : 0.88}
+          disabled={subscribed || comingSoon}
+          onPress={
+            subscriptionPending && !subscribed
+              ? openWhatsapp
+              : comingSoon
+                ? undefined
+                : onSubscribe
+          }
         >
           <Text
             style={[
               styles.hcProgBtnText,
               subscribed && styles.hcProgBtnTextSubscribed,
               subscriptionPending && !subscribed && styles.hcProgBtnTextContact,
+              comingSoon && styles.hcProgBtnTextComingSoon,
             ]}
           >
             {buttonLabel}
@@ -1159,9 +1302,11 @@ function AboutPractitionerModal({
 function ProgramsPage({
   onRequestAuth,
   onPaymentRequest,
+  signatureDeviceMismatch,
 }: {
   onRequestAuth: () => void;
   onPaymentRequest: (program: Program) => void;
+  signatureDeviceMismatch: boolean;
 }) {
   const { programs, loading, error } = usePrograms();
   const { user } = useAuth();
@@ -1170,6 +1315,7 @@ function ProgramsPage({
     slotsPercentByProgram,
     subscriptionsByProgram,
     pendingSubscriptionByProgram,
+    expiredSubscriptionByProgram,
   } = useUserProgress(user?.uid ?? null);
   const { waUrl: chiroWhatsappUrl } = useChiroWhatsapp();
   const [packageProgram, setPackageProgram] = useState<Program | null>(null);
@@ -1189,13 +1335,24 @@ function ProgramsPage({
       onRequestAuth();
       return;
     }
-    setMainTheme((program.type as MainTheme) ?? 'mobilite');
+    if (signatureDeviceMismatch) {
+      return;
+    }
+    setMainTheme(programMatchesMainTheme(program, 'femme-enceinte') ? 'femme-enceinte' : 'mobilite');
     setSelectedDay(1);
     setActiveProgram(program);
   };
 
+  useEffect(() => {
+    if (!activeProgram || !user || !signatureDeviceMismatch) return;
+    if (subscriptionsByProgram[activeProgram.id] === true) {
+      setActiveProgram(null);
+      setSelectedSlot(null);
+    }
+  }, [activeProgram, user, signatureDeviceMismatch, subscriptionsByProgram]);
+
   const programsForTheme = useMemo(() => {
-    const list = programs.filter((p) => p.type === mainTheme);
+    const list = programs.filter((p) => programMatchesMainTheme(p, mainTheme));
     return [...list].sort((a, b) => {
       const aSubscribed = !!user && subscriptionsByProgram[a.id] === true;
       const bSubscribed = !!user && subscriptionsByProgram[b.id] === true;
@@ -1212,6 +1369,12 @@ function ProgramsPage({
 
   useEffect(() => {
     if (!activeProgram) return;
+    if (isProgramFlat(activeProgram)) {
+      for (const { video } of listFlatVideoEntries(activeProgram)) {
+        prefetchCoverOnce(resolveProgramVideoCoverUri(video, { height: 540 }));
+      }
+      return;
+    }
     const days = getDayNumbers(activeProgram);
     const targets = new Set<number>([selectedDay, selectedDay + 1]);
     for (const d of days) {
@@ -1270,18 +1433,33 @@ function ProgramsPage({
               const isSubscribed = !!user && subscriptionsByProgram[p.id] === true;
               const isPending =
                 !!user && !isSubscribed && Boolean(pendingSubscriptionByProgram[p.id]);
+              const isExpired =
+                !!user &&
+                !isSubscribed &&
+                !isPending &&
+                Boolean(expiredSubscriptionByProgram[p.id]);
               const isLocked = !isSubscribed;
+              const otherDeviceSubscription =
+                signatureDeviceMismatch &&
+                !!user &&
+                (isSubscribed || isPending);
+              const progress = computeProgramProgress(p, slotsPercentByProgram[p.id]);
               return (
                 <ProgramOverviewCard
                   key={p.id}
                   program={p}
-                  progress={computeProgramProgress(p, slotsPercentByProgram[p.id])}
+                  progress={progress}
                   locked={isLocked}
                   subscriptionPending={isPending}
+                  subscriptionExpired={isExpired}
+                  otherDeviceSubscription={otherDeviceSubscription}
                   whatsappUrl={chiroWhatsappUrl}
                   isAuthenticated={!!user}
                   onResume={() => openProgramVideos(p)}
                   onSubscribePress={() => {
+                    if (progress.existingSlotCount === 0) {
+                      return;
+                    }
                     if (!user) {
                       onRequestAuth();
                       return;
@@ -1308,16 +1486,21 @@ function ProgramsPage({
     );
   }
 
-  const dayNumbers = getDayNumbers(activeProgram);
-  const fallbackDays =
-    dayNumbers.length > 0
-      ? dayNumbers
-      : Array.from({ length: activeProgram.duree_jours }, (_, i) => i + 1);
-  const dayData = activeProgram.jours?.[String(selectedDay)];
   const activeProgress = computeProgramProgress(
     activeProgram,
     slotsPercentByProgram[activeProgram.id],
   );
+
+  const flatEntries = isProgramFlat(activeProgram) ? listFlatVideoEntries(activeProgram) : [];
+
+  const dayNumbers = !isProgramFlat(activeProgram) ? getDayNumbers(activeProgram) : [];
+  const fallbackDays =
+    !isProgramFlat(activeProgram) && dayNumbers.length > 0
+      ? dayNumbers
+      : !isProgramFlat(activeProgram)
+        ? Array.from({ length: activeProgram.duree_jours }, (_, i) => i + 1)
+        : [];
+  const dayData = !isProgramFlat(activeProgram) ? activeProgram.jours?.[String(selectedDay)] : undefined;
   const completedDays = activeProgress.completedDays;
 
   return (
@@ -1335,7 +1518,42 @@ function ProgramsPage({
         <Text style={styles.pgTitle} numberOfLines={2}>{activeProgram.titre}</Text>
       </View>
 
-      {fallbackDays.length === 0 ? (
+      {isProgramFlat(activeProgram) ? (
+        flatEntries.length === 0 ? (
+          <View style={{ flex: 1, paddingHorizontal: 20 }}>
+            <Text style={styles.pgEmpty}>Contenu du programme à venir.</Text>
+          </View>
+        ) : (
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: TAB_BAR_HEIGHT + 28 }}
+            showsVerticalScrollIndicator={false}
+          >
+            {flatEntries.flatMap(({ key, video }) => {
+              const u = video.videoUrl?.trim();
+              if (!u) return [];
+              const slotK = flatSlotKey(key);
+              return [
+                <CloudflareDurationProbe
+                  key={`probe-${key}`}
+                  videoUrl={u}
+                  onDuration={(sec) => {
+                    setDurationByUrl((prev) => (prev[u] === sec ? prev : { ...prev, [u]: sec }));
+                  }}
+                />,
+                <ProgramSlotCard
+                  key={key}
+                  periode="libre"
+                  video={video}
+                  durationSeconds={durationByUrl[u]}
+                  progressPercent={activeProgress.slotsPercent[slotK] ?? 0}
+                  onPress={() => setSelectedSlot({ video, slotKey: slotK })}
+                />,
+              ];
+            })}
+          </ScrollView>
+        )
+      ) : fallbackDays.length === 0 ? (
         <View style={{ flex: 1, paddingHorizontal: 20 }}>
           <Text style={styles.pgEmpty}>Contenu du programme à venir.</Text>
         </View>
@@ -1396,7 +1614,7 @@ function ProgramsPage({
                   new Set(
                     [showMatin && dayData.matin.videoUrl, showSoir && dayData.soir.videoUrl]
                       .filter(Boolean)
-                      .map((u) => String(u).trim())
+                      .map((url) => String(url).trim())
                       .filter(Boolean),
                   ),
                 );
@@ -1407,13 +1625,13 @@ function ProgramsPage({
                 }
                 return (
                   <>
-                    {probeUrls.map((u) => (
+                    {probeUrls.map((url) => (
                       <CloudflareDurationProbe
-                        key={u}
-                        videoUrl={u}
+                        key={url}
+                        videoUrl={url}
                         onDuration={(sec) => {
                           setDurationByUrl((prev) =>
-                            prev[u] === sec ? prev : { ...prev, [u]: sec },
+                            prev[url] === sec ? prev : { ...prev, [url]: sec },
                           );
                         }}
                       />
@@ -1492,7 +1710,11 @@ function getProgramSessionHost(program: Program): {
   hostName: string;
   avatar: ImageSourcePropType;
 } {
-  if (program.type === 'femme-enceinte') {
+  if (
+    program.type === 'femme-enceinte' ||
+    program.type === 'grossesse' ||
+    program.type === 'allaitement'
+  ) {
     return {
       hostName: 'Ando Andriantsitohaina',
       avatar: require('./assets/ando.jpeg'),
@@ -1510,6 +1732,8 @@ function ProgramOverviewCard({
   progress,
   locked,
   subscriptionPending,
+  subscriptionExpired,
+  otherDeviceSubscription,
   whatsappUrl,
   isAuthenticated,
   onResume,
@@ -1519,12 +1743,15 @@ function ProgramOverviewCard({
   progress: ProgramProgress;
   locked: boolean;
   subscriptionPending: boolean;
+  subscriptionExpired: boolean;
+  otherDeviceSubscription: boolean;
   whatsappUrl: string | null;
   isAuthenticated: boolean;
   onResume: () => void;
   onSubscribePress: () => void;
 }) {
   const totalVideos = progress.existingSlotCount;
+  const noVideos = totalVideos === 0;
   const { progressionPercent, hasAnyProgress } = progress;
   const { hostName, avatar } = getProgramSessionHost(program);
   const photoUri = program.photo?.trim() ?? '';
@@ -1547,9 +1774,17 @@ function ProgramOverviewCard({
     );
   };
 
+  const accessBlockedOtherDevice = otherDeviceSubscription && !locked;
+
   const handlePrimaryPress = () => {
+    if (accessBlockedOtherDevice) {
+      return;
+    }
     if (subscriptionPending && locked) {
       openWhatsapp();
+      return;
+    }
+    if (locked && noVideos) {
       return;
     }
     if (locked) {
@@ -1561,14 +1796,24 @@ function ProgramOverviewCard({
 
   const primaryLabel =
     subscriptionPending && locked
-      ? 'Contacter nous'
-      : locked
-        ? isAuthenticated
-          ? 'Souscrire'
-          : 'Se connecter pour souscrire'
-        : hasAnyProgress
-          ? 'Reprendre le programme'
-          : 'Commencer le programme';
+      ? 'Nous contacter'
+      : accessBlockedOtherDevice
+        ? 'Accès indisponible sur cet appareil'
+        : locked && noVideos
+          ? 'Bientôt disponible'
+          : locked
+            ? subscriptionExpired
+              ? isAuthenticated
+                ? 'Souscrire à nouveau'
+                : 'Se connecter pour souscrire à nouveau'
+              : isAuthenticated
+                ? 'Souscrire'
+                : 'Se connecter pour souscrire'
+            : hasAnyProgress
+              ? 'Reprendre le programme'
+              : 'Commencer le programme';
+
+  const comingSoonLocked = locked && noVideos && !subscriptionPending && !subscriptionExpired;
 
   return (
     <View style={styles.ppCard}>
@@ -1608,9 +1853,27 @@ function ProgramOverviewCard({
             </View>
           </>
         ) : null}
-        {subscriptionPending && locked ? (
-          <View style={styles.ppPendingPill} pointerEvents="none">
-            <Text style={styles.ppPendingPillText}>En attente de validation</Text>
+        {otherDeviceSubscription ||
+        (subscriptionPending && locked) ||
+        (subscriptionExpired && locked) ? (
+          <View style={styles.ppImagePillsColumn} pointerEvents="none">
+            {otherDeviceSubscription ? (
+              <View style={styles.ppOtherDevicePill}>
+                <Text style={styles.ppOtherDevicePillText}>
+                  Disponible sur un autre appareil
+                </Text>
+              </View>
+            ) : null}
+            {subscriptionPending && locked ? (
+              <View style={styles.ppPendingPill}>
+                <Text style={styles.ppPendingPillText}>En attente de validation</Text>
+              </View>
+            ) : null}
+            {subscriptionExpired && locked ? (
+              <View style={styles.ppExpiredPill}>
+                <Text style={styles.ppExpiredPillText}>Expiré</Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -1642,14 +1905,25 @@ function ProgramOverviewCard({
         <TouchableOpacity
           style={[
             styles.ppResumeBtn,
-            !hasAnyProgress && !locked && styles.ppStartBtn,
-            locked && !subscriptionPending && styles.ppLockedBtn,
+            accessBlockedOtherDevice && styles.ppResumeBtnOtherDeviceDisabled,
+            !hasAnyProgress && !locked && !accessBlockedOtherDevice && styles.ppStartBtn,
+            locked && !subscriptionPending && !comingSoonLocked && styles.ppLockedBtn,
             locked && subscriptionPending && styles.ppContactBtn,
+            comingSoonLocked && styles.ppComingSoonBtn,
           ]}
-          activeOpacity={0.88}
+          activeOpacity={accessBlockedOtherDevice || comingSoonLocked ? 1 : 0.88}
+          disabled={accessBlockedOtherDevice || comingSoonLocked}
           onPress={handlePrimaryPress}
         >
-          <Text style={styles.ppResumeBtnText}>{primaryLabel}</Text>
+          <Text
+            style={[
+              styles.ppResumeBtnText,
+              accessBlockedOtherDevice && styles.ppResumeBtnTextOtherDeviceDisabled,
+              comingSoonLocked && styles.ppResumeBtnTextComingSoon,
+            ]}
+          >
+            {primaryLabel}
+          </Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -1700,13 +1974,13 @@ function ProgramSlotCard({
   progressPercent,
   onPress,
 }: {
-  periode: 'matin' | 'soir';
+  periode: 'matin' | 'soir' | 'libre';
   video: ProgramVideo;
   durationSeconds?: number;
   progressPercent: number;
   onPress: () => void;
 }) {
-  const label = periode === 'matin' ? 'Matin' : 'Soir';
+  const label = periode === 'matin' ? 'Matin' : periode === 'soir' ? 'Soir' : 'Vidéo';
   const safePct = Math.max(0, Math.min(100, Math.round(progressPercent)));
   const isDone = safePct >= 60;
   const coverUri = useMemo(
@@ -1882,10 +2156,61 @@ function VideoDetailModal({
   );
 }
 
+/** Vignette Storage ou miniature Cloudflare pour une entrée `chiro/exercices`. */
+function deriveExerciseThumbUrl(ex: { videoUrl: string; vignette?: string }): string | null {
+  const vig = ex.vignette?.trim();
+  if (vig) return vig;
+  const u = ex.videoUrl?.trim();
+  if (!u) return null;
+  const m = u.match(/https:\/\/(customer-[^/]+)\.cloudflarestream\.com\/([a-f0-9]{32})\//i);
+  if (!m) return null;
+  return `https://${m[1]}.cloudflarestream.com/${m[2]}/thumbnails/thumbnail.jpg?height=480&fit=crop`;
+}
+
+/** Lecteur plein écran pour un exercice prescrit (pas d’écriture progression programme). */
+function ExerciseVideoModal({
+  titre,
+  videoUrl,
+  onClose,
+}: {
+  titre: string;
+  videoUrl: string;
+  onClose: () => void;
+}) {
+  const { width: winW, height: winH } = Dimensions.get('window');
+  const playerW = Math.min(winW - 32, 420);
+  const playerH = Math.min(winH * 0.62, (playerW * 16) / 9);
+
+  return (
+    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <View style={styles.mdContainer}>
+        <View style={styles.mdHeader}>
+          <TouchableOpacity onPress={onClose} style={styles.mdBackBtn}>
+            <Text style={styles.mdBackIcon}>←</Text>
+          </TouchableOpacity>
+          <Text style={styles.mdHeaderTitle} numberOfLines={2}>
+            {titre}
+          </Text>
+          <View style={styles.mdShareBtn} />
+        </View>
+        <View style={[styles.exModalPlayerWrap, { width: playerW, height: playerH }]}>
+          <CloudflareVideoPlayer videoUrl={videoUrl} startAtPercent={0} />
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  PAGE COMPTE
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-function AccountPage({ onRequestAuth }: { onRequestAuth: () => void }) {
+function AccountPage({
+  onRequestAuth,
+  signatureDeviceMismatch,
+}: {
+  onRequestAuth: () => void;
+  signatureDeviceMismatch: boolean;
+}) {
   const { user, initializing } = useAuth();
   const { programs } = usePrograms();
   const {
@@ -1893,8 +2218,10 @@ function AccountPage({ onRequestAuth }: { onRequestAuth: () => void }) {
     slotsPercentByProgram,
     subscriptionsByProgram,
     pendingSubscriptionByProgram,
+    expiredSubscriptionByProgram,
   } = useUserProgress(user?.uid ?? null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [deleteModalVisible, setDeleteModalVisible] = useState(false);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -1918,6 +2245,17 @@ function AccountPage({ onRequestAuth }: { onRequestAuth: () => void }) {
           subscriptionsByProgram[p.id] !== true,
       ),
     [programs, pendingSubscriptionByProgram, subscriptionsByProgram],
+  );
+
+  const expiredPrograms = useMemo(
+    () =>
+      programs.filter(
+        (p) =>
+          expiredSubscriptionByProgram[p.id] != null &&
+          subscriptionsByProgram[p.id] !== true &&
+          pendingSubscriptionByProgram[p.id] == null,
+      ),
+    [programs, expiredSubscriptionByProgram, pendingSubscriptionByProgram, subscriptionsByProgram],
   );
 
   const confirmCancelPending = (programId: string, titre: string) => {
@@ -1953,6 +2291,12 @@ function AccountPage({ onRequestAuth }: { onRequestAuth: () => void }) {
     }
   }, [pendingPrograms]);
 
+  useEffect(() => {
+    for (const p of expiredPrograms) {
+      prefetchCoverOnce(p.photo?.trim() || null);
+    }
+  }, [expiredPrograms]);
+
   return (
     <ScrollView
       style={styles.acContainer}
@@ -1986,6 +2330,26 @@ function AccountPage({ onRequestAuth }: { onRequestAuth: () => void }) {
               {loggingOut ? 'Déconnexion…' : 'Se déconnecter'}
             </Text>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.acDeleteAccountBtn}
+            activeOpacity={0.85}
+            onPress={() => setDeleteModalVisible(true)}
+            disabled={loggingOut}
+          >
+            <Text style={styles.acDeleteAccountBtnText}>Supprimer mon compte</Text>
+          </TouchableOpacity>
+
+          {user ? (
+            <DeleteAccountModal
+              visible={deleteModalVisible}
+              uid={user.uid}
+              onClose={() => setDeleteModalVisible(false)}
+              onDeleted={() => {
+                setDeleteModalVisible(false);
+              }}
+            />
+          ) : null}
 
           <View style={styles.acSubsSection}>
             <Text style={styles.acSubsTitle}>En attente de validation</Text>
@@ -2021,6 +2385,13 @@ function AccountPage({ onRequestAuth }: { onRequestAuth: () => void }) {
                             En attente de validation
                           </Text>
                         </View>
+                        {signatureDeviceMismatch ? (
+                          <View style={styles.acOtherDevicePill}>
+                            <Text style={styles.acOtherDevicePillText}>
+                              Disponible sur un autre appareil
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
                       <TouchableOpacity
                         style={styles.acCancelPendingBtn}
@@ -2078,6 +2449,13 @@ function AccountPage({ onRequestAuth }: { onRequestAuth: () => void }) {
                             Souscription en cours
                           </Text>
                         </View>
+                        {signatureDeviceMismatch ? (
+                          <View style={styles.acOtherDevicePill}>
+                            <Text style={styles.acOtherDevicePillText}>
+                              Disponible sur un autre appareil
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
                       <View style={styles.acSubProgressMeta}>
                         <Text style={styles.acSubProgressHint}>Progression</Text>
@@ -2093,6 +2471,72 @@ function AccountPage({ onRequestAuth }: { onRequestAuth: () => void }) {
                           ]}
                         />
                       </View>
+                    </View>
+                  </View>
+                );
+              })
+            )}
+          </View>
+
+          <View style={styles.acSubsSection}>
+            <Text style={styles.acSubsTitle}>Souscriptions expirées</Text>
+            {expiredPrograms.length === 0 ? (
+              <Text style={styles.acSubsEmpty}>Aucune souscription expirée.</Text>
+            ) : (
+              expiredPrograms.map((program) => {
+                const progress = computeProgramProgress(
+                  program,
+                  slotsPercentByProgram[program.id],
+                );
+                const photoUri = program.photo?.trim() ?? '';
+                return (
+                  <View key={`expired-${program.id}`} style={styles.acSubCard}>
+                    <View style={styles.acSubImageWrap}>
+                      {photoUri ? (
+                        <CachedRemoteImage
+                          uri={photoUri}
+                          style={styles.acSubImage}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <Image
+                          source={require('./assets/mobility.jpg')}
+                          style={styles.acSubImage}
+                          resizeMode="cover"
+                        />
+                      )}
+                    </View>
+                    <View style={styles.acSubBody}>
+                      <View style={styles.acSubHead}>
+                        <Text style={styles.acSubTitle} numberOfLines={1}>
+                          {program.titre}
+                        </Text>
+                        <View style={styles.acExpiredPill}>
+                          <Text style={styles.acExpiredPillText}>Expiré</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.acExpiredHint}>
+                        Ta période d&apos;accès est terminée. Contacte-nous ou souscris à
+                        nouveau depuis l&apos;onglet Programmes.
+                      </Text>
+                      {progress.hasAnyProgress ? (
+                        <>
+                          <View style={styles.acSubProgressMeta}>
+                            <Text style={styles.acSubProgressHint}>Progression</Text>
+                            <Text style={styles.acSubProgressPct}>
+                              {progress.progressionPercent} %
+                            </Text>
+                          </View>
+                          <View style={styles.acSubProgressTrack}>
+                            <View
+                              style={[
+                                styles.acSubProgressFill,
+                                { width: `${progress.progressionPercent}%` },
+                              ]}
+                            />
+                          </View>
+                        </>
+                      ) : null}
                     </View>
                   </View>
                 );
@@ -2118,6 +2562,260 @@ function AccountPage({ onRequestAuth }: { onRequestAuth: () => void }) {
   );
 }
 
+/** Libellé « Ajouté il y a … » pour une date ISO (ou données sans date). */
+function formatExerciseAddedRelative(addedAt: string | null, nowMs: number): string {
+  if (!addedAt || !addedAt.trim()) return 'Ajouté récemment';
+  const t = Date.parse(addedAt);
+  if (!Number.isFinite(t)) return 'Ajouté récemment';
+  const diffSec = Math.max(0, Math.floor((nowMs - t) / 1000));
+  if (diffSec < 60) return 'Ajouté à l’instant';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return diffMin <= 1 ? 'Ajouté il y a 1 min' : `Ajouté il y a ${diffMin} min`;
+  }
+  const diffH = Math.floor(diffMin / 60);
+  if (diffH < 24) {
+    return diffH <= 1 ? 'Ajouté il y a 1 h' : `Ajouté il y a ${diffH} h`;
+  }
+  const diffD = Math.floor(diffH / 24);
+  if (diffD < 7) {
+    return diffD <= 1 ? 'Ajouté il y a 1 jour' : `Ajouté il y a ${diffD} jours`;
+  }
+  const diffW = Math.floor(diffD / 7);
+  if (diffW < 5) {
+    return diffW <= 1 ? 'Ajouté il y a 1 semaine' : `Ajouté il y a ${diffW} semaines`;
+  }
+  const diffM = Math.floor(diffD / 30);
+  if (diffM < 12) {
+    return diffM <= 1 ? 'Ajouté il y a 1 mois' : `Ajouté il y a ${diffM} mois`;
+  }
+  const diffY = Math.floor(diffD / 365);
+  return diffY <= 1 ? 'Ajouté il y a plus d’un an' : `Ajouté il y a ${diffY} ans`;
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  PAGE EXERCICES (séances prescrites par le praticien)
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+function ExercisesPage({
+  signatureDeviceMismatch,
+  attributedExercises,
+  userProgLoading,
+}: {
+  signatureDeviceMismatch: boolean;
+  attributedExercises: AttributedExerciseRef[];
+  userProgLoading: boolean;
+}) {
+  const { user, initializing } = useAuth();
+  const { exercisesById, loading: catalogLoading } = useExercisesCatalog();
+  const { waUrl: chiroWhatsappUrl } = useChiroWhatsapp();
+  const [activeExercise, setActiveExercise] = useState<LibraryExercise | null>(null);
+  const [relativeClock, setRelativeClock] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = setInterval(() => setRelativeClock(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  /** Même règle que les programmes : lecture réservée à l’appareil dont la signature est en RTDB. */
+  const exercisePlaybackBlocked =
+    !!user && signatureDeviceMismatch && attributedExercises.length > 0;
+
+  useEffect(() => {
+    if (exercisePlaybackBlocked) {
+      setActiveExercise(null);
+    }
+  }, [exercisePlaybackBlocked]);
+
+  const assignedExercises = useMemo(() => {
+    const list: (LibraryExercise & { addedAt: string | null })[] = [];
+    for (const ref of attributedExercises) {
+      const ex = exercisesById[ref.id];
+      if (ex) list.push({ ...ex, addedAt: ref.addedAt });
+    }
+    return list;
+  }, [attributedExercises, exercisesById]);
+
+  const orphanIds = useMemo(
+    () => (user ? attributedExercises.filter((r) => !exercisesById[r.id]).map((r) => r.id) : []),
+    [user, attributedExercises, exercisesById],
+  );
+
+  useEffect(() => {
+    for (const ex of assignedExercises) {
+      const u = deriveExerciseThumbUrl(ex);
+      if (u) prefetchCoverOnce(u);
+    }
+  }, [assignedExercises]);
+
+  const openConsultationWhatsapp = () => {
+    if (chiroWhatsappUrl) {
+      Linking.openURL(chiroWhatsappUrl).catch(() => {});
+      return;
+    }
+    Alert.alert(
+      'Contact',
+      'Le numéro WhatsApp est indisponible pour le moment. Réessaie plus tard.',
+    );
+  };
+
+  const waitingCatalog =
+    !!user && attributedExercises.length > 0 && (userProgLoading || catalogLoading);
+  const showList = !!user && assignedExercises.length > 0 && !waitingCatalog;
+  const showEmptyHowItWorks =
+    !waitingCatalog &&
+    (!user || (user && attributedExercises.length === 0 && !userProgLoading));
+
+  if (initializing) {
+    return (
+      <View style={[styles.exContainer, { paddingTop: STATUS_BAR_HEIGHT + 48, alignItems: 'center' }]}>
+        <ActivityIndicator />
+      </View>
+    );
+  }
+
+  return (
+    <>
+      <ScrollView
+        style={styles.exContainer}
+        contentContainerStyle={{
+          paddingTop: STATUS_BAR_HEIGHT + 24,
+          paddingBottom: TAB_BAR_HEIGHT + 24,
+          flexGrow: 1,
+        }}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.exHeader}>
+          <Text style={styles.exTitle}>Mes Exercices</Text>
+        </View>
+
+        {waitingCatalog ? (
+          <View style={{ paddingVertical: 32, alignItems: 'center' }}>
+            <ActivityIndicator />
+            <Text style={[styles.exEmptyBody, { textAlign: 'center', marginTop: 12, marginBottom: 0 }]}>
+              Chargement de tes vidéos prescrites…
+            </Text>
+          </View>
+        ) : null}
+
+        {showList ? (
+          <View style={styles.exAssignedBlock}>
+            <Text style={styles.exSectionTitle}>Tes vidéos prescrites</Text>
+            {assignedExercises.map((ex) => {
+              const thumb = deriveExerciseThumbUrl(ex);
+              const durLabel =
+                ex.duree_minutes != null && ex.duree_minutes > 0
+                  ? `~${ex.duree_minutes} min`
+                  : null;
+              const blocked = exercisePlaybackBlocked;
+              return (
+                <TouchableOpacity
+                  key={ex.id}
+                  style={[styles.exAssignedCard, blocked && styles.exAssignedCardBlocked]}
+                  activeOpacity={blocked ? 1 : 0.88}
+                  disabled={blocked}
+                  onPress={() => setActiveExercise(ex)}
+                >
+                  <View style={styles.exAssignedThumbWrap}>
+                    {thumb ? (
+                      <CachedRemoteImage uri={thumb} style={styles.exAssignedThumb} resizeMode="cover" />
+                    ) : (
+                      <View style={[styles.exAssignedThumb, styles.exAssignedThumbPlaceholder]} />
+                    )}
+                    {blocked ? (
+                      <>
+                        <View style={styles.ppCardLockedOverlay} pointerEvents="none" />
+                        <View style={styles.ppCardLockBadge} pointerEvents="none">
+                          <Image
+                            source={require('./assets/icons_menu/ferme-long-lock.png')}
+                            style={styles.ppCardLockBadgeIcon}
+                            resizeMode="contain"
+                          />
+                        </View>
+                        <View style={styles.exAssignedThumbPills} pointerEvents="none">
+                          <View style={styles.ppOtherDevicePill}>
+                            <Text style={styles.ppOtherDevicePillText} numberOfLines={2}>
+                              Autre appareil
+                            </Text>
+                          </View>
+                        </View>
+                      </>
+                    ) : (
+                      <View style={styles.exAssignedPlayOverlay} pointerEvents="none">
+                        <View style={styles.exAssignedPlayBtn}>
+                          <Text style={styles.exAssignedPlayIcon}>▶</Text>
+                        </View>
+                      </View>
+                    )}
+                  </View>
+                  <View style={styles.exAssignedBody}>
+                    <Text style={styles.exAssignedTitle} numberOfLines={2}>
+                      {ex.titre || 'Exercice'}
+                    </Text>
+                    {durLabel ? (
+                      <Text style={styles.exAssignedMeta}>{durLabel}</Text>
+                    ) : (
+                      <Text style={styles.exAssignedMeta}>Vidéo</Text>
+                    )}
+                    <Text style={styles.exAssignedMeta}>
+                      {formatExerciseAddedRelative(ex.addedAt ?? null, relativeClock)}
+                    </Text>
+                    {blocked ? (
+                      <Text style={styles.exAssignedOtherDeviceHint} numberOfLines={2}>
+                        Disponible sur l’appareil lié à ton compte.
+                      </Text>
+                    ) : null}
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {orphanIds.length > 0 && !waitingCatalog ? (
+          <Text style={[styles.exEmptyBody, { marginHorizontal: 20, marginBottom: 12 }]}>
+            Certaines prescriptions ne sont pas disponibles dans l’app ({orphanIds.length}).
+          </Text>
+        ) : null}
+
+        {showEmptyHowItWorks ? (
+          <View style={styles.exEmptyCard}>
+            <Text style={styles.exEmptyKicker}>
+              {!user
+                ? 'Connecte-toi pour voir tes vidéos'
+                : 'Pour l’instant, rien n’est enregistré'}
+            </Text>
+            <Text style={styles.exEmptyTitle}>À quoi sert cette page ?</Text>
+            <Text style={styles.exEmptyBody}>
+              Ici apparaîtront les séances que ton praticien te prescrit après une consultation : des
+              enchaînements pensés pour toi, à suivre chez toi dans la continuité de ton suivi.
+            </Text>
+            <Text style={[styles.exEmptyBody, styles.exEmptyBodyLast]}>
+              Dès qu’il en aura ajouté à ton compte, elles s’affichent automatiquement ici (mise à jour en
+              direct).
+            </Text>
+          </View>
+        ) : null}
+
+        <TouchableOpacity
+          style={styles.exConsultBtn}
+          activeOpacity={0.88}
+          onPress={openConsultationWhatsapp}
+        >
+          <Text style={styles.exConsultBtnText}>Demander une consultation</Text>
+        </TouchableOpacity>
+      </ScrollView>
+
+      {activeExercise ? (
+        <ExerciseVideoModal
+          titre={activeExercise.titre || 'Exercice'}
+          videoUrl={activeExercise.videoUrl}
+          onClose={() => setActiveExercise(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
 function SubscriptionPackageModal({
   program,
   onClose,
@@ -2127,9 +2825,11 @@ function SubscriptionPackageModal({
   onClose: () => void;
   onSubscribePress?: (program: Program) => void;
 }) {
+  const comingSoonNoVideos =
+    computeProgramProgress(program, undefined).existingSlotCount === 0;
   const packageConfig = program.subscriptionPackageModal;
   const { hostName, avatar } = getProgramSessionHost(program);
-  const typeKey = program.type === 'femme-enceinte' ? 'femme-enceinte' : 'mobilite';
+  const typeKey = program.type === 'mobilite' ? 'mobilite' : 'femme-enceinte';
   const remoteAvatar = packageConfig.avatarUrlByType[typeKey]?.trim() ?? '';
 
   const bulletLines = useMemo(
@@ -2195,13 +2895,21 @@ function SubscriptionPackageModal({
             </Text>
           </View>
 
-          <TouchableOpacity
-            style={styles.spSubscribeBtn}
-            activeOpacity={0.88}
-            onPress={() => onSubscribePress?.(program)}
-          >
-            <Text style={styles.spSubscribeBtnText}>{packageConfig.subscribeButtonLabel}</Text>
-          </TouchableOpacity>
+          {comingSoonNoVideos ? (
+            <View style={[styles.spSubscribeBtn, styles.spSubscribeComingSoon]}>
+              <Text style={[styles.spSubscribeBtnText, styles.spSubscribeComingSoonText]}>
+                Bientôt disponible
+              </Text>
+            </View>
+          ) : (
+            <TouchableOpacity
+              style={styles.spSubscribeBtn}
+              activeOpacity={0.88}
+              onPress={() => onSubscribePress?.(program)}
+            >
+              <Text style={styles.spSubscribeBtnText}>{packageConfig.subscribeButtonLabel}</Text>
+            </TouchableOpacity>
+          )}
 
           <TouchableOpacity style={styles.spCloseBtn} activeOpacity={0.7} onPress={onClose}>
             <Text style={styles.spCloseBtnText}>Fermer</Text>
@@ -2613,22 +3321,62 @@ function PayDetailRow({ label, value }: { label: string; value: string }) {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  BOTTOM NAV
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-function BottomNav({ activeTab, onChangeTab }: { activeTab: string; onChangeTab: (t: any) => void }) {
+function BottomNav({
+  activeTab,
+  onChangeTab,
+  exerciseBadgeCount,
+}: {
+  activeTab: string;
+  onChangeTab: (t: any) => void;
+  exerciseBadgeCount: number;
+}) {
   const anim = useFadeSlideIn(700);
   return (
     <Animated.View style={[styles.bottomNav, { opacity: anim.opacity, transform: [{ translateY: anim.translateY }] }]}>
       <NavItem label="ACCUEIL" active={activeTab === 'home'} icon={require('./assets/logo.png')} onPress={() => onChangeTab('home')} />
       <NavItem label="PROGRAMMES" active={activeTab === 'programs'} icon={require('./assets/icons_menu/lecteur-video.png')} onPress={() => onChangeTab('programs')} />
-      <NavItem label="EXERCICES" active={activeTab === 'exercises'} icon={require('./assets/icons_menu/calendrier.png')} onPress={() => onChangeTab('exercises')} />
+      <NavItem
+        label="EXERCICES"
+        active={activeTab === 'exercises'}
+        icon={require('./assets/icons_menu/calendrier.png')}
+        onPress={() => onChangeTab('exercises')}
+        badgeCount={exerciseBadgeCount}
+      />
       <NavItem label="COMPTE" active={activeTab === 'account'} icon={require('./assets/icons_menu/user.png')} onPress={() => onChangeTab('account')} />
     </Animated.View>
   );
 }
 
-function NavItem({ label, active, icon, onPress }: { label: string; active?: boolean; icon: any; onPress: () => void }) {
+function NavItem({
+  label,
+  active,
+  icon,
+  onPress,
+  badgeCount,
+}: {
+  label: string;
+  active?: boolean;
+  icon: any;
+  onPress: () => void;
+  /** Pastille (ex. nombre d’exercices prescrits) ; masquée si absente ou ≤ 0. */
+  badgeCount?: number;
+}) {
+  const showBadge = typeof badgeCount === 'number' && badgeCount > 0;
   return (
     <TouchableOpacity style={styles.navItem} activeOpacity={0.8} onPress={onPress}>
-      <Image source={icon} style={[styles.navIcon, { tintColor: active ? COLORS.primary : COLORS.onSurfaceSecondary }]} resizeMode="contain" />
+      <View style={styles.navIconWrap}>
+        <Image source={icon} style={[styles.navIcon, { tintColor: active ? COLORS.primary : COLORS.onSurfaceSecondary }]} resizeMode="contain" />
+        {showBadge && badgeCount != null ? (
+          <View
+            style={styles.navBadge}
+            accessibilityLabel={`${badgeCount} exercice${badgeCount === 1 ? '' : 's'} prescrit${badgeCount === 1 ? '' : 's'}`}
+          >
+            <Text style={styles.navBadgeText} numberOfLines={1}>
+              {badgeCount > 99 ? '99+' : String(badgeCount)}
+            </Text>
+          </View>
+        ) : null}
+      </View>
       <Text numberOfLines={1} style={[styles.navLabel, active ? styles.navLabelActive : styles.navLabelInactive]}>{label}</Text>
     </TouchableOpacity>
   );
@@ -2659,10 +3407,125 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  launchSplashLogo: { width: 288, height: 62, tintColor: '#ffffff' },
+  launchSplashLogo: { width: 360, height: 78, tintColor: '#ffffff' },
   scrollContent: { paddingBottom: TAB_BAR_HEIGHT + 16 },
-  blankScreen: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  blankTitle: { fontSize: 22, fontWeight: '800', color: COLORS.onSurface },
+
+  exContainer: { flex: 1, backgroundColor: COLORS.surface },
+  exHeader: { paddingHorizontal: 20, marginBottom: 16 },
+  exTitle: { fontSize: 28, fontWeight: '800', color: COLORS.onSurface, letterSpacing: -0.3 },
+  exEmptyCard: {
+    marginHorizontal: 20,
+    backgroundColor: COLORS.surfaceContainerLow,
+    borderRadius: RADIUS.xl,
+    padding: 20,
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowOffset: { width: 0, height: 3 },
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  exEmptyKicker: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.onSurfaceSecondary,
+    marginBottom: 10,
+  },
+  exEmptyTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: COLORS.onSurface,
+    marginBottom: 12,
+    letterSpacing: -0.2,
+  },
+  exEmptyBody: {
+    fontSize: 15,
+    fontWeight: '500',
+    color: COLORS.onSurfaceSecondary,
+    lineHeight: 23,
+    marginBottom: 12,
+  },
+  exEmptyBodyLast: { marginBottom: 0 },
+  exConsultBtn: {
+    marginHorizontal: 20,
+    marginTop: 20,
+    backgroundColor: COLORS.primary,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    borderRadius: RADIUS.xl,
+    alignItems: 'center',
+  },
+  exConsultBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
+  exModalPlayerWrap: {
+    alignSelf: 'center',
+    marginTop: 8,
+    backgroundColor: '#000',
+    borderRadius: RADIUS.lg,
+    overflow: 'hidden',
+  },
+  exAssignedBlock: { paddingHorizontal: 20, marginBottom: 8 },
+  exSectionTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.onSurface,
+    marginBottom: 12,
+    letterSpacing: -0.2,
+  },
+  exAssignedCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: COLORS.surfaceContainerLow,
+    borderRadius: RADIUS.xl,
+    padding: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#ece8e0',
+  },
+  exAssignedCardBlocked: { opacity: 0.92 },
+  exAssignedThumbPills: {
+    position: 'absolute',
+    left: 4,
+    right: 4,
+    bottom: 4,
+    alignItems: 'center',
+  },
+  exAssignedOtherDeviceHint: {
+    marginTop: 6,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#2c5282',
+    lineHeight: 16,
+  },
+  exAssignedThumbWrap: {
+    width: 72,
+    aspectRatio: 9 / 16,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: COLORS.surfaceContainer,
+    flexShrink: 0,
+    position: 'relative',
+  },
+  exAssignedThumb: { width: '100%', height: '100%' },
+  exAssignedThumbPlaceholder: {
+    backgroundColor: COLORS.surfaceContainer,
+  },
+  exAssignedPlayOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  exAssignedPlayBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  exAssignedPlayIcon: { color: '#fff', fontSize: 14, marginLeft: 2 },
+  exAssignedBody: { flex: 1, minWidth: 0 },
+  exAssignedTitle: { fontSize: 16, fontWeight: '800', color: COLORS.onSurface, marginBottom: 4 },
+  exAssignedMeta: { fontSize: 13, fontWeight: '600', color: COLORS.onSurfaceSecondary },
 
   // ── Hero ───────────────────────────────────────────────────────────────────
   heroWrapper: { width: '100%', height: WINDOW_HEIGHT * 0.40, overflow: 'hidden' },
@@ -2806,7 +3669,18 @@ const styles = StyleSheet.create({
   ppResumeBtn: { backgroundColor: COLORS.primary, paddingVertical: 14, paddingHorizontal: 18, borderRadius: RADIUS.xl, alignItems: 'center' },
   ppStartBtn: { backgroundColor: '#000000' },
   ppLockedBtn: { backgroundColor: '#000000' },
+  ppComingSoonBtn: {
+    backgroundColor: COLORS.surfaceContainer,
+    borderWidth: 1,
+    borderColor: 'rgba(0,0,0,0.08)',
+  },
   ppContactBtn: { backgroundColor: '#128c7e' },
+  ppResumeBtnOtherDeviceDisabled: {
+    backgroundColor: '#9ca3af',
+    opacity: 0.95,
+  },
+  ppResumeBtnTextOtherDeviceDisabled: { color: '#f3f4f6', fontSize: 14, fontWeight: '800' },
+  ppResumeBtnTextComingSoon: { color: COLORS.onSurfaceSecondary, fontSize: 15, fontWeight: '700' },
   ppResumeBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
   ppCardLockedOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(255,255,255,0.55)' },
   ppCardLockBadge: {
@@ -2820,10 +3694,29 @@ const styles = StyleSheet.create({
     tintColor: '#7a7a7a',
     opacity: 0.95,
   },
-  ppPendingPill: {
+  ppImagePillsColumn: {
     position: 'absolute',
     bottom: 12,
     left: 12,
+    right: 12,
+    gap: 8,
+    alignItems: 'flex-start',
+  },
+  ppOtherDevicePill: {
+    backgroundColor: 'rgba(232, 238, 252, 0.96)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#9cb4e0',
+  },
+  ppOtherDevicePillText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#2c5282',
+    letterSpacing: 0.2,
+  },
+  ppPendingPill: {
     backgroundColor: 'rgba(255, 243, 218, 0.96)',
     paddingHorizontal: 10,
     paddingVertical: 5,
@@ -2832,6 +3725,15 @@ const styles = StyleSheet.create({
     borderColor: '#e6c96a',
   },
   ppPendingPillText: { fontSize: 11, fontWeight: '800', color: '#6b5200', letterSpacing: 0.2 },
+  ppExpiredPill: {
+    backgroundColor: 'rgba(240, 235, 235, 0.96)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#c9c4c4',
+  },
+  ppExpiredPillText: { fontSize: 11, fontWeight: '800', color: '#5c5c5c', letterSpacing: 0.2 },
 
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   //  PAGE COMPTE
@@ -2847,6 +3749,18 @@ const styles = StyleSheet.create({
   acAuthBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
   acLogoutBtn: { backgroundColor: '#000000', paddingVertical: 13, paddingHorizontal: 22, borderRadius: 999, alignSelf: 'stretch', alignItems: 'center' },
   acLogoutBtnText: { color: '#ffffff', fontSize: 14, fontWeight: '800' },
+  acDeleteAccountBtn: {
+    marginTop: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 22,
+    borderRadius: 999,
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#e8b4b4',
+    backgroundColor: '#fff5f5',
+  },
+  acDeleteAccountBtnText: { color: '#b42318', fontSize: 14, fontWeight: '800' },
   acSubsSection: { width: '100%', marginTop: 18 },
   acSubsTitle: { fontSize: 16, fontWeight: '800', color: COLORS.onSurface, marginBottom: 10 },
   acSubsEmpty: { fontSize: 13, color: COLORS.onSurfaceSecondary },
@@ -2868,6 +3782,33 @@ const styles = StyleSheet.create({
     borderColor: '#e6c96a',
   },
   acPendingPillText: { fontSize: 11, fontWeight: '800', color: '#7a5a14' },
+  acExpiredPill: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#ececec',
+    borderRadius: 999,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderWidth: 1,
+    borderColor: '#c4c4c4',
+  },
+  acExpiredPillText: { fontSize: 11, fontWeight: '800', color: '#5c5c5c' },
+  acExpiredHint: {
+    fontSize: 13,
+    color: COLORS.onSurfaceSecondary,
+    lineHeight: 18,
+    marginBottom: 8,
+  },
+  acOtherDevicePill: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    backgroundColor: '#e8eefc',
+    borderRadius: 999,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderWidth: 1,
+    borderColor: '#9cb4e0',
+  },
+  acOtherDevicePillText: { fontSize: 11, fontWeight: '800', color: '#2c5282' },
   acCancelPendingBtn: {
     alignSelf: 'stretch',
     paddingVertical: 10,
@@ -2884,6 +3825,92 @@ const styles = StyleSheet.create({
   acSubProgressPct: { fontSize: 12, fontWeight: '800', color: COLORS.primary },
   acSubProgressTrack: { height: 7, borderRadius: 4, backgroundColor: COLORS.surfaceContainer, overflow: 'hidden' },
   acSubProgressFill: { height: '100%', borderRadius: 4, backgroundColor: COLORS.primary },
+
+  dsmBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    justifyContent: 'center',
+    paddingHorizontal: 22,
+    paddingVertical: 24,
+  },
+  dsmPanel: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+    backgroundColor: COLORS.surface,
+    borderRadius: 18,
+    padding: 22,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowOffset: { width: 0, height: 6 },
+    shadowRadius: 16,
+    elevation: 10,
+  },
+  dsmTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: COLORS.onSurface,
+    marginBottom: 12,
+    letterSpacing: -0.2,
+    textAlign: 'center',
+  },
+  dsmBody: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: COLORS.onSurfaceSecondary,
+    lineHeight: 22,
+    marginBottom: 22,
+    textAlign: 'center',
+  },
+  dsmBtnPrimary: {
+    backgroundColor: COLORS.primary,
+    borderRadius: RADIUS.xl,
+    paddingVertical: 14,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  dsmBtnPrimaryText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
+  dsmBtnWhatsapp: {
+    backgroundColor: '#128c7e',
+    borderRadius: RADIUS.xl,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  dsmBtnWhatsappText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
+
+  maintRoot: {
+    flex: 1,
+    backgroundColor: COLORS.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+    paddingBottom: 48,
+  },
+  maintLogo: { width: 260, height: 56, marginBottom: 36, tintColor: '#ffffff' },
+  maintTitle: {
+    color: '#ffffff',
+    fontSize: 22,
+    fontWeight: '800',
+    textAlign: 'center',
+    marginBottom: 14,
+  },
+  maintBody: {
+    color: 'rgba(255,255,255,0.92)',
+    fontSize: 16,
+    lineHeight: 24,
+    textAlign: 'center',
+    marginBottom: 32,
+    maxWidth: 340,
+  },
+  maintBtn: {
+    backgroundColor: '#4a3428',
+    borderRadius: RADIUS.xl,
+    paddingVertical: 15,
+    paddingHorizontal: 36,
+    minWidth: 220,
+    alignItems: 'center',
+  },
+  maintBtnText: { color: '#ffffff', fontSize: 16, fontWeight: '800' },
 
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   //  MODAL PACKAGE SOUSCRIPTION
@@ -2931,7 +3958,13 @@ const styles = StyleSheet.create({
   spPractitionerText: { flex: 1, fontSize: 13, lineHeight: 18, color: COLORS.onSurfaceSecondary },
   spPractitionerName: { color: COLORS.onSurface, fontWeight: '800' },
   spSubscribeBtn: { backgroundColor: '#000000', borderRadius: RADIUS.xl, paddingVertical: 14, alignItems: 'center', marginBottom: 10 },
+  spSubscribeComingSoon: {
+    backgroundColor: COLORS.surfaceContainer,
+    borderWidth: 1,
+    borderColor: 'rgba(0,0,0,0.08)',
+  },
   spSubscribeBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
+  spSubscribeComingSoonText: { color: COLORS.onSurfaceSecondary, fontWeight: '700' },
   spCloseBtn: { alignItems: 'center', paddingVertical: 8 },
   spCloseBtnText: { color: COLORS.onSurfaceSecondary, fontSize: 14, fontWeight: '700' },
 
@@ -3291,6 +4324,18 @@ const styles = StyleSheet.create({
     borderColor: '#e6c96a',
   },
   hcProgPillPendingText: { fontSize: 11, fontWeight: '800', color: '#6b5200', letterSpacing: 0.2 },
+  hcProgPillExpired: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    backgroundColor: 'rgba(240, 235, 235, 0.96)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#c9c4c4',
+  },
+  hcProgPillExpiredText: { fontSize: 11, fontWeight: '800', color: '#5c5c5c', letterSpacing: 0.2 },
   hcProgBody: { padding: 14 },
   hcProgTitle: { fontSize: 16, fontWeight: '900', color: COLORS.onSurface, marginBottom: 6 },
   hcProgMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
@@ -3317,6 +4362,8 @@ const styles = StyleSheet.create({
   hcProgBtnTextSubscribed: { color: COLORS.onSurfaceSecondary },
   hcProgBtnContact: { backgroundColor: '#128c7e' },
   hcProgBtnTextContact: { color: '#ffffff' },
+  hcProgBtnComingSoon: { backgroundColor: COLORS.surfaceContainer, borderWidth: 1, borderColor: 'rgba(0,0,0,0.08)' },
+  hcProgBtnTextComingSoon: { color: COLORS.onSurfaceSecondary },
 
   // ─── About Practitioners modal ──────────────────────────────────────────
   apRoot: { flex: 1, backgroundColor: COLORS.surface },
@@ -3631,7 +4678,33 @@ const styles = StyleSheet.create({
   // ── Bottom nav ─────────────────────────────────────────────────────────────
   bottomNav: { position: 'absolute', left: 16, right: 16, bottom: 20, backgroundColor: COLORS.surfaceBrightGlass, borderRadius: RADIUS.xl, paddingVertical: 10, paddingHorizontal: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', shadowColor: '#000', shadowOpacity: 0.08, shadowOffset: { width: 0, height: 6 }, shadowRadius: 20, elevation: 6 },
   navItem: { alignItems: 'center', justifyContent: 'center', width: '24%' },
-  navIcon: { width: 20, height: 20, marginBottom: 6 },
+  navIconWrap: {
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  navIcon: { width: 20, height: 20 },
+  navBadge: {
+    position: 'absolute',
+    top: -5,
+    right: -10,
+    minWidth: 16,
+    height: 16,
+    paddingHorizontal: 4,
+    borderRadius: 8,
+    backgroundColor: '#5c3d2e',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: COLORS.surface,
+  },
+  navBadgeText: {
+    color: '#fff',
+    fontSize: 9,
+    fontWeight: '800',
+    lineHeight: 11,
+  },
   navLabel: { fontSize: 10, letterSpacing: 0.4, textAlign: 'center', width: '100%' },
   navLabelActive: { color: COLORS.onSurface, fontWeight: '800' },
   navLabelInactive: { color: COLORS.onSurfaceSecondary },

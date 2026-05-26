@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import {
   findUserKeyByUid,
   subscribeToUserPrograms,
+  type AttributedExerciseRef,
+  type ExpiredSubscriptionByProgram,
   type PendingSubscriptionByProgram,
   type SlotsPercentByProgram,
   type SubscriptionsByProgram,
@@ -13,6 +15,8 @@ type State = {
   slotsPercentByProgram: SlotsPercentByProgram;
   subscriptionsByProgram: SubscriptionsByProgram;
   pendingSubscriptionByProgram: PendingSubscriptionByProgram;
+  expiredSubscriptionByProgram: ExpiredSubscriptionByProgram;
+  attributedExercises: AttributedExerciseRef[];
   loading: boolean;
 };
 
@@ -21,6 +25,8 @@ const EMPTY_STATE: State = {
   slotsPercentByProgram: {},
   subscriptionsByProgram: {},
   pendingSubscriptionByProgram: {},
+  expiredSubscriptionByProgram: {},
+  attributedExercises: [],
   loading: false,
 };
 
@@ -58,6 +64,8 @@ export function useUserProgress(uid: string | null): State {
             slotsPercentByProgram: data.slotsPercentByProgram,
             subscriptionsByProgram: data.subscriptionsByProgram,
             pendingSubscriptionByProgram: data.pendingSubscriptionByProgram,
+            expiredSubscriptionByProgram: data.expiredSubscriptionByProgram,
+            attributedExercises: data.attributedExercises ?? [],
             loading: false,
           });
         });

@@ -13,11 +13,14 @@
       "ignore": ["node_modules", ".git", "firebase-debug.log", "*.local", "*.log"]
     }
   ],
-  "hosting": {
-    "public": "admin/public",
-    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
-    "rewrites": [
-      { "source": "**", "destination": "/index.html" }
-    ]
-  }
+  "hosting": [
+    {
+      "site": "chirotana",
+      "public": "admin/public",
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        { "source": "**", "destination": "/index.html" }
+      ]
+    }
+  ]
 }

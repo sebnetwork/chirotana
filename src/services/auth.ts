@@ -1,23 +1,18 @@
 /**
  * Service Firebase Auth (email + mot de passe) + bootstrap RTDB.
- *
- *  - `signup` : crée le compte, puis le noeud `chiro/users/{uid}` minimal
- *    (uid, email, nom, prenom). On NE pré-remplit plus de map `programs` :
- *    la souscription par programme est désormais déduite du tableau
- *    `souscriptions[]` (créé à la demande quand l'utilisateur souscrit).
- *  - `login`  : connexion classique.
- *  - `logout` : déconnexion.
  */
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut as fbSignOut,
   type User,
 } from 'firebase/auth';
-import { get, ref, set } from 'firebase/database';
+import { get, ref, remove, set } from 'firebase/database';
 
 import { auth, rtdb } from '../config/firebase';
+import { findUserKeyByUid } from './userProgress';
 
 export type SignupParams = {
   email: string;
@@ -31,15 +26,9 @@ export type StoredUser = {
   email: string;
   nom: string;
   prenom: string;
-  /** Identifiant d’installation (react-native-device-info), défini à la finalisation souscription. */
   signature?: string;
 };
 
-/**
- * Crée le compte Firebase Auth et l'entrée RTDB associée.
- * Si l'écriture RTDB échoue après création du compte, le compte n'est PAS supprimé
- * (on laisse l'utilisateur retenter une connexion qui re-bootstrappera son noeud).
- */
 export async function signupWithEmail({
   email,
   password,
@@ -70,10 +59,6 @@ export async function loginWithEmail(email: string, password: string): Promise<U
   return cred.user;
 }
 
-/**
- * Si un user Firebase existe mais que son noeud RTDB a été perdu (ex : ré-import de la base
- * pendant le dev), on le re-créé à la connexion (sans `programs`).
- */
 export async function ensureUserRtdbNode(user: User): Promise<void> {
   const userRef = ref(rtdb, `chiro/users/${user.uid}`);
   const snap = await get(userRef);
@@ -91,7 +76,26 @@ export async function logout(): Promise<void> {
   await fbSignOut(auth);
 }
 
-/** Envoie un email de réinitialisation du mot de passe Firebase Auth. */
+/**
+ * Supprime le noeud RTDB utilisateur puis le compte Firebase Auth.
+ * Déconnecte automatiquement l'utilisateur après suppression Auth.
+ */
+export async function deleteAccountCompletely(uid: string): Promise<void> {
+  const current = auth.currentUser;
+  if (!current || current.uid !== uid) {
+    throw Object.assign(new Error('Session invalide. Reconnecte-toi puis réessaie.'), {
+      code: 'auth/user-mismatch',
+    });
+  }
+
+  const userKey = await findUserKeyByUid(uid);
+  if (userKey) {
+    await remove(ref(rtdb, `chiro/users/${userKey}`));
+  }
+
+  await deleteUser(current);
+}
+
 export async function sendResetPasswordEmail(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email.trim());
 }
@@ -114,6 +118,10 @@ export function authErrorMessage(err: unknown): string {
       return 'Connexion réseau impossible.';
     case 'auth/too-many-requests':
       return 'Trop de tentatives. Réessaye dans quelques minutes.';
+    case 'auth/requires-recent-login':
+      return 'Pour des raisons de sécurité, reconnecte-toi puis réessaie la suppression.';
+    case 'auth/user-mismatch':
+      return 'Session invalide. Reconnecte-toi puis réessaie.';
     default:
       return (err as { message?: string })?.message ?? 'Erreur inconnue.';
   }

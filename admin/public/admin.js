@@ -3,7 +3,7 @@
  *
  *  Vue Liste     : voir/rechercher les programmes
  *  Vue Création  : créer un programme (titre, type, durée, photo Storage)
- *  Vue Édition   : ouvrir un programme → uploader une vidéo Cloudflare + vignette Storage
+ *  Vue Exercices : upload Cloudflare → chiro/exercices (clé push Firebase)
  *
  *  ⚠️ Tant que Firebase Auth n'est pas activée, n'expose pas l'URL Hosting publiquement.
  */
@@ -70,10 +70,12 @@ const state = {
   /** Données `chiro/discover` (section Découvrez-nous + modals). */
   discover: {},
   activeTab: 'programs',
+  /** Vidéos exercices (`chiro/exercices`). */
+  exercices: {},
   // Souscriptions (toutes confondues, aplaties)
   users: {}, // { [uid]: user } — pour résoudre nom/email côté admin
   subscriptions: [], // [{ uid, subId, ...subData, _user, _programTitre }]
-  subFilter: 'all', // 'all' | 'pending' | 'paid'
+  subFilter: 'all', // 'all' | 'pending' | 'paid' | 'expired'
 };
 
 const DEFAULT_PACKAGE_MODAL = {
@@ -91,6 +93,92 @@ const DEFAULT_PACKAGE_MODAL = {
   avatarUrlByType: { mobilite: '', 'femme-enceinte': '' },
 };
 
+const REPO_GROSSESSE_ID = 'repo_grossesse';
+const REPO_ALLAITEMENT_ID = 'repo_allaitement';
+
+const FEMME_REPO_SPECS = [
+  {
+    id: REPO_GROSSESSE_ID,
+    titre: 'Programme Grossesse',
+    type: 'grossesse',
+    duree_jours: 275,
+    defaultBullets: [
+      'Vidéos à suivre à ton rythme pendant la grossesse',
+      'Sélectionnées par ton praticien — sans ordre imposé',
+      'Accès pour toute la durée du programme (9 mois)',
+    ],
+    priceValue: '—',
+    priceHint: 'pour 9 mois (275 j)',
+  },
+  {
+    id: REPO_ALLAITEMENT_ID,
+    titre: 'Programme Allaitement',
+    type: 'allaitement',
+    duree_jours: 90,
+    defaultBullets: [
+      'Vidéos libres pendant l’allaitement',
+      'Sélectionnées par ton praticien — sans ordre imposé',
+      'Accès pour toute la durée du programme (3 mois)',
+    ],
+    priceValue: '—',
+    priceHint: 'pour 3 mois (90 j)',
+  },
+];
+
+function isCanonicalFemmeRepoId(id) {
+  return id === REPO_GROSSESSE_ID || id === REPO_ALLAITEMENT_ID;
+}
+
+function buildDefaultFemmeRepo(spec) {
+  return {
+    titre: spec.titre,
+    type: spec.type,
+    structure: 'flat',
+    duree_jours: spec.duree_jours,
+    photo: '',
+    videos: {},
+    subscriptionPackageModal: {
+      bullets: [...spec.defaultBullets],
+      prescribedLineTemplate: DEFAULT_PACKAGE_MODAL.prescribedLineTemplate,
+      priceValue: spec.priceValue,
+      priceHint: spec.priceHint,
+      footerPrefix: DEFAULT_PACKAGE_MODAL.footerPrefix,
+      subscribeButtonLabel: DEFAULT_PACKAGE_MODAL.subscribeButtonLabel,
+      closeButtonLabel: 'Fermer',
+      avatarUrlByType: { mobilite: '', 'femme-enceinte': '' },
+    },
+  };
+}
+
+async function ensureFemmeReposIfMissing() {
+  for (const spec of FEMME_REPO_SPECS) {
+    if (state.programs?.[spec.id]) continue;
+    try {
+      await set(ref(db, `chiro/programs/${spec.id}`), buildDefaultFemmeRepo(spec));
+    } catch (e) {
+      console.error('[femme repos]', e);
+    }
+  }
+}
+
+async function openFemmeRepoFromList(repoId) {
+  await ensureFemmeReposIfMissing();
+  let s;
+  try {
+    s = await get(ref(db, `chiro/programs/${repoId}`));
+  } catch (e) {
+    toast(`Erreur : ${e.message}`, { error: true });
+    return;
+  }
+  const val = s.val();
+  if (!val) {
+    toast('Dépôt introuvable.', { error: true });
+    return;
+  }
+  state.programs[repoId] = val;
+  openProgram(repoId);
+}
+
 // ─── DOM helpers ──────────────────────────────────────────────────────────────
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -101,6 +189,8 @@ const views = {
   edit: $('#viewEdit'),
   categories: $('#viewCategories'),
   editCategory: $('#viewEditCategory'),
+  exercises: $('#viewExercises'),
+  users: $('#viewUsers'),
   subscriptions: $('#viewSubscriptions'),
 };
 
@@ -125,6 +215,12 @@ function setActiveTab(tab) {
     renderDiscoverForm();
     renderFooterForm();
     renderCheckoutPaymentForm();
+  } else if (tab === 'exercises') {
+    showView('exercises');
+    renderExercicesList();
+  } else if (tab === 'users') {
+    showView('users');
+    renderUsersList();
   } else if (tab === 'subscriptions') {
     showView('subscriptions');
     renderSubscriptionsList();
@@ -133,6 +229,13 @@ function setActiveTab(tab) {
 
 $$('#adminTabs .adminTab').forEach((b) => {
   b.addEventListener('click', () => setActiveTab(b.dataset.tab));
+});
+
+$('#exercicesGrid')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action="delete-exercise"]');
+  if (!btn?.dataset?.id) return;
+  e.stopPropagation();
+  deleteExerciseById(btn.dataset.id);
 });
 
 let toastTimer = null;
@@ -153,13 +256,34 @@ function setStatus(label, kind = 'muted') {
   el.className = `pill pill--${kind}`;
 }
 
+// ─── `chiro/app_active` : false = maintenance sur l’app mobile ─────────────────
+function attachAppActiveListener() {
+  const r = ref(db, 'chiro/app_active');
+  onValue(
+    r,
+    (snap) => {
+      const active = snap.val() !== false;
+      const input = $('#toggleAppActive');
+      if (input) {
+        input.disabled = false;
+        input.checked = active;
+      }
+    },
+    (err) => {
+      console.error(err);
+      toast(`Erreur RTDB (app_active) : ${err.message}`, { error: true });
+    },
+  );
+}
+
 // ─── Programmes : load & render liste ─────────────────────────────────────────
 function attachProgramsListener() {
   const programsRef = ref(db, 'chiro/programs');
   onValue(
     programsRef,
-    (snap) => {
+    async (snap) => {
       state.programs = snap.val() || {};
+      await ensureFemmeReposIfMissing();
       renderProgramsList();
       setStatus('Connecté', 'mobilite');
     },
@@ -171,41 +295,205 @@ function attachProgramsListener() {
   );
 }
 
+// ─── Exercices (chiro/exercices, upload Cloudflare comme les programmes) ─────
+function attachExercicesListener() {
+  const exRef = ref(db, 'chiro/exercices');
+  onValue(
+    exRef,
+    (snap) => {
+      state.exercices = snap.val() || {};
+      renderExercicesList();
+      if (!$('#assignExerciseModal').hidden) renderAssignExerciseList();
+    },
+    (err) => {
+      console.error(err);
+      toast(`Erreur RTDB (exercices) : ${err.message}`, { error: true });
+    },
+  );
+}
+
+function renderExercicesList() {
+  const grid = $('#exercicesGrid');
+  const empty = $('#exercicesEmpty');
+  if (!grid || !empty) return;
+
+  const items = Object.entries(state.exercices);
+  grid.querySelectorAll('.exercise-card').forEach((n) => n.remove());
+
+  if (items.length === 0) {
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+
+  items.sort((a, b) => {
+    const ta = Number(a[1]?.createdAt) || 0;
+    const tb = Number(b[1]?.createdAt) || 0;
+    return tb - ta;
+  });
+
+  for (const [id, ex] of items) {
+    const card = document.createElement('div');
+    card.className = 'program-card exercise-card';
+    const titre = escapeHtml(ex?.titre || '(Sans titre)');
+    const vidUrl = String(ex?.videoUrl || '');
+    const vignette = ex?.vignette ? String(ex.vignette) : '';
+    const dur = Number(ex?.duree_minutes) || 0;
+    const vidEscaped = escapeAttr(vidUrl);
+    const idEscaped = escapeHtml(id);
+    const listThumb = vignette || deriveCloudflareThumbnailUrl(vidUrl) || '';
+    const photoStyle = listThumb
+      ? `background-image:url('${escapeAttr(listThumb)}')`
+      : '';
+    const photoClass = listThumb
+      ? 'program-card__photo exercise-card__photo'
+      : 'program-card__photo exercise-card__photo exercise-card__photo--empty';
+    card.innerHTML = `
+      <div class="${photoClass}" style="${photoStyle}" role="img" aria-label=""></div>
+      <div class="program-card__body">
+        <h3 class="program-card__title">${titre}</h3>
+        <div class="program-card__meta">~${dur} min • id <code>${idEscaped}</code></div>
+        <p style="margin-top:10px;font-size:14px">
+          <a href="${vidEscaped}" target="_blank" rel="noopener noreferrer">Ouvrir la vidéo (Cloudflare)</a>
+        </p>
+      </div>
+      <div class="program-card__footer">
+        <button type="button" class="btn btn--danger-ghost btn--small" data-action="delete-exercise" data-id="${escapeAttr(id)}">Supprimer</button>
+      </div>
+    `;
+    grid.appendChild(card);
+  }
+}
+
+async function deleteExerciseById(exerciseId) {
+  const ex = state.exercices[exerciseId];
+  if (!ex) return;
+  const ok = confirm(
+    `Supprimer l'exercice « ${ex.titre || exerciseId} » ?\n\n` +
+      `• entrée RTDB chiro/exercices/${exerciseId}\n` +
+      `• vidéo Cloudflare\n` +
+      `• fichiers Storage sous chiro/exercices/${exerciseId}/ (vignette)`,
+  );
+  if (!ok) return;
+  toast('Suppression…');
+  const uid = extractCloudflareUid(ex.videoUrl);
+  if (uid) {
+    try {
+      await fnDeleteVideo({ uid });
+    } catch (e) {
+      console.warn('[deleteCloudflareVideo] exercice', e);
+    }
+  }
+  try {
+    await deleteStorageFolderRecursive(sRef(storage, `chiro/exercices/${exerciseId}`));
+  } catch (e) {
+    console.warn('[storage] exercice cleanup', e);
+  }
+  try {
+    await remove(ref(db, `chiro/exercices/${exerciseId}`));
+    toast('✓ Exercice supprimé');
+  } catch (e) {
+    console.error(e);
+    toast(`Suppression RTDB : ${e.message}`, { error: true });
+  }
+}
+
+function countFlatVideos(program) {
+  const v = program?.videos;
+  if (!v || typeof v !== 'object') return 0;
+  return Object.values(v).filter((x) => x && typeof x === 'object' && String(x.videoUrl ?? '').trim()).length;
+}
+
+function updateProgramsListChrome() {
+  const btn = $('#btnNewProgram');
+  const sub = $('#programsPageSub');
+  if (btn) btn.hidden = state.filter === 'femme-enceinte';
+  if (sub) {
+    if (state.filter === 'femme-enceinte') {
+      sub.textContent =
+        'Grossesse et allaitement : deux dépôts fixes — ajoute des vidéos sans calendrier par jour (275 j et 90 j).';
+    } else if (state.filter === 'mobilite') {
+      sub.textContent = 'Mobilité : programmes structurés par jour (vidéos Matin / Soir).';
+    } else {
+      sub.textContent =
+        'Tous les programmes mobilité ; les dépôts grossesse / allaitement sont dans l’onglet dédié.';
+    }
+  }
+}
+
 function renderProgramsList() {
   const grid = $('#programsGrid');
   const empty = $('#programsEmpty');
-  const items = Object.entries(state.programs);
-
-  const filtered = items.filter(([, p]) => state.filter === 'all' || p.type === state.filter);
+  updateProgramsListChrome();
 
   grid.querySelectorAll('.program-card').forEach((n) => n.remove());
+
+  if (state.filter === 'femme-enceinte') {
+    empty.hidden = true;
+    for (const spec of FEMME_REPO_SPECS) {
+      const p = state.programs[spec.id];
+      const nVid = p ? countFlatVideos(p) : 0;
+      const photoUrl = p?.photo?.trim?.() ? escapeAttr(p.photo.trim()) : '';
+      const photoClass = photoUrl ? 'program-card__photo' : 'program-card__photo program-card__photo--empty';
+      const photoStyle = photoUrl ? `background-image:url('${photoUrl}')` : '';
+      const card = document.createElement('div');
+      card.className = 'program-card';
+      card.innerHTML = `
+        <div class="${photoClass}" style="${photoStyle}" role="img" aria-label=""></div>
+        <div class="program-card__body">
+          <span class="pill pill--${escapeAttr(spec.type)}">${escapeHtml(typeLabel(spec.type))}</span>
+          <h3 class="program-card__title">${escapeHtml(spec.titre)}</h3>
+          <div class="program-card__meta">${spec.duree_jours} jours • ${nVid} vidéo(s) — liste libre</div>
+        </div>
+        <div class="program-card__footer">
+          <button class="btn btn--ghost btn--small" type="button" data-action="open-femme-repo" data-repo-id="${escapeAttr(spec.id)}">Gérer les vidéos</button>
+        </div>
+      `;
+      card.querySelector('[data-action="open-femme-repo"]')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        void openFemmeRepoFromList(spec.id);
+      });
+      grid.appendChild(card);
+    }
+    return;
+  }
+
+  const items = Object.entries(state.programs).filter(([id]) => !isCanonicalFemmeRepoId(id));
+  const filtered = items.filter(([, p]) => state.filter === 'all' || p.type === state.filter);
 
   if (filtered.length === 0) {
     empty.hidden = false;
     empty.textContent =
-      items.length === 0
-        ? 'Aucun programme pour le moment.'
-        : 'Aucun programme dans cette catégorie.';
+      items.length === 0 && state.filter !== 'all'
+        ? 'Aucun programme dans cette catégorie.'
+        : items.length === 0
+          ? 'Aucun programme pour le moment.'
+          : 'Aucun programme dans cette catégorie.';
     return;
   }
   empty.hidden = true;
 
   filtered.forEach(([id, p]) => {
+    const isFlat = p.structure === 'flat';
     const dayCount = Object.keys(p.jours ?? {}).length;
-    const totalSlots = (Number(p.duree_jours) || 0) * 2;
-    const filledSlots = countFilledSlots(p);
+    const totalSlots = isFlat ? Object.keys(p.videos ?? {}).length || 0 : (Number(p.duree_jours) || 0) * 2;
+    const filledSlots = isFlat ? countFlatVideos(p) : countFilledSlots(p);
+    const metaLine = isFlat
+      ? `${p.duree_jours || 0} jours (accès) • ${filledSlots} vidéo(s) — sans jour`
+      : `${p.duree_jours || 0} jours • ${dayCount} jour(s) configuré(s) • ${filledSlots}/${totalSlots} vidéos`;
+    const photoEsc = p.photo?.trim() ? escapeAttr(p.photo.trim()) : '';
+    const photoClass = photoEsc ? 'program-card__photo' : 'program-card__photo program-card__photo--empty';
+    const photoStyle = photoEsc ? `background-image:url('${photoEsc}')` : '';
 
     const card = document.createElement('div');
     card.className = 'program-card';
     card.dataset.id = id;
     card.innerHTML = `
-      <div class="program-card__photo" style="background-image:url('${escapeAttr(p.photo)}')"></div>
+      <div class="${photoClass}" style="${photoStyle}"></div>
       <div class="program-card__body">
         <span class="pill pill--${escapeAttr(p.type)}">${typeLabel(p.type)}</span>
         <h3 class="program-card__title">${escapeHtml(p.titre || '(Sans titre)')}</h3>
-        <div class="program-card__meta">
-          ${p.duree_jours || 0} jours • ${dayCount} jour(s) configuré(s) • ${filledSlots}/${totalSlots} vidéos
-        </div>
+        <div class="program-card__meta">${metaLine}</div>
       </div>
       <div class="program-card__footer">
         <button class="btn btn--ghost btn--small" data-action="open" data-id="${id}">Ouvrir</button>
@@ -238,20 +526,22 @@ function countFilledSlots(program) {
 function typeLabel(type) {
   if (type === 'mobilite') return 'Mobilité';
   if (type === 'femme-enceinte') return 'Grossesse / allaitement';
+  if (type === 'grossesse') return 'Grossesse';
+  if (type === 'allaitement') return 'Allaitement';
   return type ?? '';
 }
 
 /** Texte d’aide : praticien imposé par le type (aligné sur l’app). */
 function packagePractitionerHintLine(programType) {
-  if (programType === 'femme-enceinte') {
+  if (programType === 'femme-enceinte' || programType === 'grossesse' || programType === 'allaitement') {
     return 'Praticien affiché dans le modal (bas du texte + {{name}} dans le template) : Ando Andriantsitohaina — programme « Grossesse / allaitement ».';
   }
   return 'Praticien affiché dans le modal (bas du texte + {{name}} dans le template) : Pierre Monin — programme « Mobilité ».';
 }
 
 function getSelectedCreateProgramType() {
-  const r = $('#formCreateProgram')?.querySelector('input[name="type"]:checked');
-  return r?.value || 'mobilite';
+  const v = $('#formCreateProgram')?.elements?.type?.value;
+  return v && String(v).trim() ? String(v).trim() : 'mobilite';
 }
 
 function syncCreateProgramPractitionerHint() {
@@ -342,10 +632,6 @@ $('#btnNewProgram').addEventListener('click', () => {
 $('#btnCreateProgPkgAddBullet').addEventListener('click', () => {
   $('#createProgPkgBullets').appendChild(createCreateProgPkgBulletRow(''));
 });
-
-$('#formCreateProgram')
-  .querySelectorAll('input[name="type"]')
-  .forEach((input) => input.addEventListener('change', syncCreateProgramPractitionerHint));
 
 $('#formCreateProgram').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -471,6 +757,12 @@ async function replaceProgramPhoto(programId, file) {
 }
 
 function confirmDeleteProgram(programId) {
+  if (isCanonicalFemmeRepoId(programId)) {
+    toast('Les dépôts Grossesse et Allaitement ne peuvent pas être supprimés (vidéos uniquement).', {
+      error: true,
+    });
+    return;
+  }
   const p = state.programs[programId];
   if (!p) return;
   const ok = window.confirm(
@@ -485,6 +777,10 @@ function confirmDeleteProgram(programId) {
 }
 
 async function deleteProgramFully(programId) {
+  if (isCanonicalFemmeRepoId(programId)) {
+    toast('Suppression du dépôt interdite.', { error: true });
+    return;
+  }
   const p = state.programs[programId];
   if (!p) return;
 
@@ -531,12 +827,27 @@ function collectCloudflareUids(program) {
       if (uid) uids.add(uid);
     }
   }
+  if (program.videos && typeof program.videos === 'object') {
+    for (const v of Object.values(program.videos)) {
+      const uid = extractCloudflareUid(v?.videoUrl);
+      if (uid) uids.add(uid);
+    }
+  }
   return [...uids];
 }
 
 function extractCloudflareUid(videoUrl) {
   const m = String(videoUrl ?? '').match(/cloudflarestream\.com\/([a-f0-9]{32})/i);
   return m?.[1] ?? null;
+}
+
+/** URL de vignette Cloudflare Stream à partir d’une `videoUrl` de lecture. */
+function deriveCloudflareThumbnailUrl(videoUrl) {
+  const m = String(videoUrl ?? '').match(
+    /https:\/\/(customer-[^/]+)\.cloudflarestream\.com\/([a-f0-9]{32})\//i,
+  );
+  if (!m) return null;
+  return `https://${m[1]}.cloudflarestream.com/${m[2]}/thumbnails/thumbnail.jpg?height=480&fit=crop`;
 }
 
 async function deleteStorageFolderRecursive(folderRef) {
@@ -554,6 +865,239 @@ function openProgram(programId) {
   showView('edit');
 }
 
+function renderFlatProgramEditor(p, container) {
+  const hint = document.createElement('p');
+  hint.className = 'page-sub';
+  hint.style.marginBottom = '16px';
+  hint.textContent =
+    'Ajoute autant de vidéos que nécessaire — l’ordre d’affichage côté app suit les clés techniques (sans ordre « médical » imposé).';
+
+  const addRow = document.createElement('div');
+  addRow.style.marginBottom = '20px';
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'btn btn--primary btn--small';
+  addBtn.textContent = '+ Ajouter une vidéo';
+  addBtn.addEventListener('click', () => {
+    openUploadModal({
+      programId: state.currentProgramId,
+      uploadMode: 'flat',
+      videoKey: '',
+      day: 0,
+      periode: 'flat',
+      existing: null,
+    });
+  });
+  addRow.appendChild(addBtn);
+  container.appendChild(hint);
+  container.appendChild(addRow);
+
+  const entries = Object.entries(p.videos ?? {}).sort(([a], [b]) => a.localeCompare(b, 'fr'));
+  if (entries.length === 0) {
+    const em = document.createElement('p');
+    em.className = 'user-detail-muted';
+    em.style.marginTop = '8px';
+    em.textContent = 'Aucune vidéo pour le moment.';
+    container.appendChild(em);
+    return;
+  }
+  for (const [videoKey, slot] of entries) {
+    container.appendChild(renderFlatVideoRow(videoKey, slot));
+  }
+}
+
+function renderFlatVideoRow(videoKey, slot) {
+  const filled = !!slot?.videoUrl;
+  const titre = slot?.titre ? escapeHtml(slot.titre) : '<em>Sans titre</em>';
+  const meta = filled
+    ? `${slot.duree_minutes ? `${slot.duree_minutes} min` : 'Durée auto'} • <a href="${escapeAttr(slot.videoUrl)}" target="_blank" rel="noreferrer">Lien</a> • <code class="users-key">${escapeHtml(videoKey)}</code>`
+    : '';
+  const cover = filled ? resolveSlotCoverUri(slot) : null;
+  const cfUid = filled ? extractCloudflareUid(slot.videoUrl) : null;
+  const thumbHtml = filled
+    ? `
+      <div class="slot__thumb">
+        ${cover ? `<img src="${escapeAttr(cover)}" alt="" loading="lazy" />` : '<div class="slot__thumb-placeholder">▶</div>'}
+        <div class="slot__thumb-tools">
+          <button class="slot__thumb-edit" type="button" data-action="edit-flat-vignette" data-video-key="${escapeAttr(videoKey)}" aria-label="Modifier la vignette" title="Uploader une vignette personnalisée">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
+              <path d="M4 7h3l2-2h6l2 2h3v12H4z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              <circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+            <span>Modifier</span>
+          </button>
+          ${
+            cfUid
+              ? `<button class="slot__thumb-edit slot__thumb-edit--auto" type="button" data-action="auto-flat-vignette" data-video-key="${escapeAttr(videoKey)}" data-uid="${escapeAttr(cfUid)}" aria-label="Vignette auto" title="Régénérer la vignette par défaut au milieu de la vidéo">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
+              <path d="M12 5v3M12 16v3M5 12h3M16 12h3M7.05 7.05l2.12 2.12M14.83 14.83l2.12 2.12M7.05 16.95l2.12-2.12M14.83 9.17l2.12-2.12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              <circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+            <span>Auto</span>
+          </button>`
+              : ''
+          }
+        </div>
+      </div>`
+    : '';
+
+  const wrap = document.createElement('div');
+  wrap.className = 'day';
+  wrap.innerHTML = `
+    <h3 class="day__title">Vidéo</h3>
+    <div class="day__slots">
+      <div class="slot ${filled ? 'slot--filled' : ''}">
+        ${thumbHtml}
+        <div class="slot__body">
+          <div class="slot__head">
+            <span class="slot__period">Libre</span>
+            <span class="slot__status ${filled ? 'slot__status--filled' : 'slot__status--empty'}">${filled ? '✓ Vidéo' : 'À uploader'}</span>
+          </div>
+          <p class="slot__title">${titre}</p>
+          ${meta ? `<div class="slot__meta">${meta}</div>` : ''}
+          <div class="slot__actions">
+            <button class="btn btn--ghost btn--small" type="button" data-action="upload-flat-video" data-video-key="${escapeAttr(videoKey)}">${filled ? 'Remplacer' : 'Uploader'}</button>
+            ${filled ? `<button class="btn btn--danger-ghost btn--small" type="button" data-action="delete-flat-video" data-video-key="${escapeAttr(videoKey)}">Supprimer</button>` : ''}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  wrap.querySelector('[data-action="upload-flat-video"]')?.addEventListener('click', () => {
+    openUploadModal({
+      programId: state.currentProgramId,
+      uploadMode: 'flat',
+      videoKey,
+      day: 0,
+      periode: 'flat',
+      existing: slot,
+    });
+  });
+  wrap.querySelector('[data-action="delete-flat-video"]')?.addEventListener('click', () => {
+    void deleteFlatProgramVideo(state.currentProgramId, videoKey);
+  });
+  wrap.querySelector('[data-action="edit-flat-vignette"]')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget;
+    openFlatVignettePicker({ button: btn, programId: state.currentProgramId, videoKey });
+  });
+  wrap.querySelector('[data-action="auto-flat-vignette"]')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget;
+    regenerateFlatAutoVignette({
+      button: btn,
+      programId: state.currentProgramId,
+      videoKey: btn.dataset.videoKey,
+      uid: btn.dataset.uid,
+    });
+  });
+  return wrap;
+}
+
+async function deleteFlatProgramVideo(programId, videoKey) {
+  const p = state.programs[programId];
+  const slot = p?.videos?.[videoKey];
+  if (!slot) return;
+  const ok = confirm(`Supprimer cette vidéo du dépôt ?\n\n${slot.titre || videoKey}`);
+  if (!ok) return;
+  const uid = extractCloudflareUid(slot.videoUrl);
+  if (uid) {
+    try {
+      await fnDeleteVideo({ uid });
+    } catch (e) {
+      console.warn('[deleteCloudflareVideo] flat', e);
+    }
+  }
+  try {
+    await deleteStorageFolderRecursive(sRef(storage, `chiro/programs/${programId}/videos/${videoKey}`));
+  } catch (e) {
+    console.warn('[storage] flat video cleanup', e);
+  }
+  try {
+    await remove(ref(db, `chiro/programs/${programId}/videos/${videoKey}`));
+    toast('✓ Vidéo supprimée');
+  } catch (e) {
+    console.error(e);
+    toast(`Erreur RTDB : ${e.message}`, { error: true });
+  }
+}
+
+function openFlatVignettePicker({ button, programId, videoKey }) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.style.display = 'none';
+  document.body.appendChild(input);
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    input.remove();
+    if (!file || !programId || !videoKey) return;
+    await replaceFlatVideoVignette({ button, programId, videoKey, file });
+  });
+  input.click();
+}
+
+async function replaceFlatVideoVignette({ button, programId, videoKey, file }) {
+  const labelEl = button.querySelector('span');
+  const originalLabel = labelEl?.textContent ?? 'Modifier';
+  button.disabled = true;
+  if (labelEl) labelEl.textContent = 'Optimisation…';
+  try {
+    const optimized = await resizeImageFile(file);
+    if (labelEl) labelEl.textContent = 'Upload…';
+    const path = `chiro/programs/${programId}/videos/${videoKey}/vignette-${Date.now()}.jpg`;
+    const url = await uploadFileToStorage(optimized, path);
+    await update(ref(db), {
+      [`chiro/programs/${programId}/videos/${videoKey}/vignette`]: url,
+    });
+    toast('✓ Vignette mise à jour');
+  } catch (err) {
+    console.error(err);
+    toast(`Échec : ${err.message}`, { error: true });
+    button.disabled = false;
+    if (labelEl) labelEl.textContent = originalLabel;
+    return;
+  }
+  button.disabled = false;
+  if (labelEl) labelEl.textContent = originalLabel;
+}
+
+async function regenerateFlatAutoVignette({ button, programId, videoKey, uid }) {
+  if (!uid) {
+    toast('Cloudflare uid introuvable.', { error: true });
+    return;
+  }
+  const labelEl = button.querySelector('span');
+  const originalLabel = labelEl?.textContent ?? 'Auto';
+  button.disabled = true;
+  if (labelEl) labelEl.textContent = '…';
+  try {
+    await fnUpdateThumbTs({ uid, pct: 0.5 });
+    if (labelEl) labelEl.textContent = 'Génération…';
+    await sleep(4000);
+    const base = `chiro/programs/${programId}/videos/${videoKey}`;
+    await update(ref(db), {
+      [`${base}/vignette`]: null,
+      [`${base}/vignetteVersion`]: Date.now(),
+    });
+    try {
+      const folder = sRef(storage, `chiro/programs/${programId}/videos/${videoKey}`);
+      const { items } = await listAll(folder);
+      await Promise.allSettled(
+        items.filter((it) => it.name.startsWith('vignette')).map((it) => deleteObject(it)),
+      );
+    } catch (e) {
+      console.warn('[storage] cleanup vignette flat ignoré', e);
+    }
+    toast('✓ Vignette auto régénérée');
+  } catch (err) {
+    console.error(err);
+    toast(`Échec : ${err.message}`, { error: true });
+  } finally {
+    button.disabled = false;
+    if (labelEl) labelEl.textContent = originalLabel;
+  }
+}
+
 function renderEditView() {
   const p = state.programs[state.currentProgramId];
   if (!p) {
@@ -563,14 +1107,27 @@ function renderEditView() {
 
   $('#editProgramPhoto').src = p.photo || '';
   $('#editProgramTitre').textContent = p.titre || '(Sans titre)';
+
+  const delBtn = $('#btnDeleteProgramFromEdit');
+  if (delBtn) delBtn.hidden = isCanonicalFemmeRepoId(state.currentProgramId);
+
+  const flat = p.structure === 'flat';
   const typeEl = $('#editProgramType');
   typeEl.textContent = typeLabel(p.type);
   typeEl.className = `pill pill--${p.type ?? 'mobilite'}`;
-  const dayCount = Object.keys(p.jours ?? {}).length;
-  $('#editProgramMeta').textContent = `${p.duree_jours || 0} jours • ${dayCount} jour(s) configuré(s)`;
 
   const list = $('#daysList');
   list.innerHTML = '';
+
+  if (flat) {
+    $('#editProgramMeta').textContent = `${p.duree_jours || 0} jours (accès) • ${countFlatVideos(p)} vidéo(s) — liste libre (sans jours Matin/Soir)`;
+    renderFlatProgramEditor(p, list);
+    renderEditProgramPackageModal(p);
+    return;
+  }
+
+  const dayCount = Object.keys(p.jours ?? {}).length;
+  $('#editProgramMeta').textContent = `${p.duree_jours || 0} jours • ${dayCount} jour(s) configuré(s)`;
   for (let i = 1; i <= (Number(p.duree_jours) || 0); i++) {
     const day = (p.jours ?? {})[String(i)] ?? null;
     list.appendChild(renderDay(i, day));
@@ -815,14 +1372,20 @@ function renderSlot(dayNumber, periode, slot) {
 }
 
 // ─── Upload modal & flow Cloudflare ───────────────────────────────────────────
-function openUploadModal({ programId, day, periode, existing }) {
+function openUploadModal({ programId, day, periode, existing, uploadMode = 'slot', videoKey = '' }) {
   const form = $('#formUploadVideo');
   form.reset();
   form.elements.programId.value = programId;
-  form.elements.day.value = String(day);
+  form.elements.uploadMode.value = uploadMode;
+  form.elements.videoKey.value = videoKey || '';
+  form.elements.day.value = String(day ?? 0);
   form.elements.periode.value = periode;
   form.elements.titre.value = existing?.titre ?? '';
-  $('#uploadModalTitle').textContent = `Jour ${day} — ${periode === 'matin' ? 'Matin' : 'Soir'}`;
+  if (uploadMode === 'flat') {
+    $('#uploadModalTitle').textContent = videoKey ? 'Remplacer une vidéo (liste libre)' : 'Nouvelle vidéo (liste libre)';
+  } else {
+    $('#uploadModalTitle').textContent = `Jour ${day} — ${periode === 'matin' ? 'Matin' : 'Soir'}`;
+  }
   $('#uploadProgressBlock').hidden = true;
   $('#uploadModal').hidden = false;
 }
@@ -846,9 +1409,12 @@ $('#uploadModal').addEventListener('click', (e) => {
   if (e.target.id === 'uploadModal') closeUploadModal();
 });
 
-/** Échap ferme le modal s'il est ouvert. */
+/** Échap ferme le modal ouvert (vidéo programme, attribution exercice, détail utilisateur). */
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('#uploadModal').hidden) closeUploadModal();
+  if (e.key !== 'Escape') return;
+  if (!$('#uploadModal').hidden) closeUploadModal();
+  else if (!$('#assignExerciseModal').hidden) closeAssignExerciseModal();
+  else if (!$('#userDetailModal').hidden) closeUserDetailModal();
 });
 
 $('#formUploadVideo').addEventListener('submit', async (e) => {
@@ -856,15 +1422,24 @@ $('#formUploadVideo').addEventListener('submit', async (e) => {
   const form = e.currentTarget;
   const data = new FormData(form);
   const programId = String(data.get('programId') || '');
+  const uploadMode = String(data.get('uploadMode') || 'slot');
   const day = Number(data.get('day') || 0);
   const periode = String(data.get('periode') || '');
+  let videoKey = String(data.get('videoKey') || '').trim();
   const titre = String(data.get('titre') || '').trim();
   const videoFile = data.get('videoFile');
   const vignetteFile = data.get('vignetteFile');
 
-  if (!programId || !day || !periode || !titre || !(videoFile instanceof File) || videoFile.size === 0) {
-    toast('Champs manquants.', { error: true });
-    return;
+  if (uploadMode === 'flat') {
+    if (!programId || !titre || !(videoFile instanceof File) || videoFile.size === 0) {
+      toast('Champs manquants.', { error: true });
+      return;
+    }
+  } else {
+    if (!programId || !day || !periode || !titre || !(videoFile instanceof File) || videoFile.size === 0) {
+      toast('Champs manquants.', { error: true });
+      return;
+    }
   }
 
   const submitBtn = $('#btnUploadVideo');
@@ -874,50 +1449,67 @@ $('#formUploadVideo').addEventListener('submit', async (e) => {
   updateProgress('#uploadProgressFill', '#uploadProgressLabel', 0, 'Préparation Cloudflare…');
 
   try {
-    // 1) Demander l'URL d'upload one-shot à la Cloud Function
     const { data: uploadInfo } = await fnGetUploadUrl({
       maxDurationSeconds: 7200,
-      // Vignette par défaut prise au milieu de la vidéo (0 = 1ère frame, 1 = dernière).
       thumbnailTimestampPct: 0.5,
     });
     const { uid, uploadURL } = uploadInfo;
     if (!uid || !uploadURL) throw new Error('Réponse Cloud Function invalide.');
 
-    // 2) Upload direct du fichier vers Cloudflare via XHR (pour la progression)
     updateProgress('#uploadProgressFill', '#uploadProgressLabel', 0, 'Upload vidéo…');
     await uploadFileToCloudflareXhr(videoFile, uploadURL, (pct) => {
       updateProgress('#uploadProgressFill', '#uploadProgressLabel', pct, `Upload vidéo… ${pct}%`);
     });
 
-    // 3) Polling jusqu'à readyToStream
     updateProgress('#uploadProgressFill', '#uploadProgressLabel', 100, 'Encodage Cloudflare…');
     const status = await pollCloudflareReady(uid, 60);
     const videoUrl = derivePlaybackUrl(status, uid);
     if (!videoUrl) throw new Error('Impossible de dériver la videoUrl Cloudflare.');
 
-    // 4) Vignette optionnelle → Firebase Storage (resize avant upload pour économiser bande passante / bytes côté CDN)
     let vignetteUrl = null;
     if (vignetteFile instanceof File && vignetteFile.size > 0) {
       updateProgress('#uploadProgressFill', '#uploadProgressLabel', 100, 'Optimisation vignette…');
       const optimizedVignette = await resizeImageFile(vignetteFile);
       updateProgress('#uploadProgressFill', '#uploadProgressLabel', 100, 'Upload vignette…');
-      vignetteUrl = await uploadFileToStorage(
-        optimizedVignette,
-        `chiro/programs/${programId}/jours/${day}/${periode}_vignette.jpg`,
-      );
+      if (uploadMode === 'flat') {
+        if (!videoKey) {
+          const r = push(ref(db, `chiro/programs/${programId}/videos`));
+          videoKey = r.key;
+          if (!videoKey) throw new Error('Impossible de générer une clé vidéo.');
+        }
+        vignetteUrl = await uploadFileToStorage(
+          optimizedVignette,
+          `chiro/programs/${programId}/videos/${videoKey}/vignette.jpg`,
+        );
+      } else {
+        vignetteUrl = await uploadFileToStorage(
+          optimizedVignette,
+          `chiro/programs/${programId}/jours/${day}/${periode}_vignette.jpg`,
+        );
+      }
     }
 
-    // 5) Écriture RTDB
-    const slotPath = `chiro/programs/${programId}/jours/${day}/${periode}`;
     const slotData = {
       titre,
       videoUrl,
       duree_minutes: status?.duration ? Math.round(status.duration / 60) : 0,
     };
     if (vignetteUrl) slotData.vignette = vignetteUrl;
-    await update(ref(db), { [slotPath]: slotData });
 
-    toast(`✓ Vidéo Jour ${day} ${periode} ajoutée`);
+    if (uploadMode === 'flat') {
+      if (!videoKey) {
+        const r = push(ref(db, `chiro/programs/${programId}/videos`));
+        videoKey = r.key;
+        if (!videoKey) throw new Error('Impossible de générer une clé vidéo.');
+      }
+      const slotPath = `chiro/programs/${programId}/videos/${videoKey}`;
+      await update(ref(db), { [slotPath]: slotData });
+      toast('✓ Vidéo enregistrée (liste libre)');
+    } else {
+      const slotPath = `chiro/programs/${programId}/jours/${day}/${periode}`;
+      await update(ref(db), { [slotPath]: slotData });
+      toast(`✓ Vidéo Jour ${day} ${periode} ajoutée`);
+    }
     closeUploadModal();
   } catch (err) {
     console.error(err);
@@ -925,6 +1517,92 @@ $('#formUploadVideo').addEventListener('submit', async (e) => {
   } finally {
     submitBtn.disabled = false;
     submitBtn.textContent = 'Uploader';
+  }
+});
+
+$('#formUploadExercise').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.currentTarget;
+  const data = new FormData(form);
+  const titre = String(data.get('titre') || '').trim();
+  const videoFile = data.get('videoFile');
+  const vignetteFile = data.get('vignetteFile');
+
+  if (!titre || !(videoFile instanceof File) || videoFile.size === 0) {
+    toast('Champs manquants.', { error: true });
+    return;
+  }
+
+  const submitBtn = $('#btnUploadExercise');
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'En cours…';
+  $('#exerciseUploadProgressBlock').hidden = false;
+  updateProgress('#exerciseUploadProgressFill', '#exerciseUploadProgressLabel', 0, 'Préparation…');
+
+  const newRef = push(ref(db, 'chiro/exercices'));
+  const exerciseId = newRef.key;
+  if (!exerciseId) {
+    toast('Impossible de générer une clé Firebase.', { error: true });
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Uploader et enregistrer';
+    $('#exerciseUploadProgressBlock').hidden = true;
+    return;
+  }
+
+  try {
+    const { data: uploadInfo } = await fnGetUploadUrl({
+      maxDurationSeconds: 7200,
+      thumbnailTimestampPct: 0.5,
+    });
+    const { uid, uploadURL } = uploadInfo;
+    if (!uid || !uploadURL) throw new Error('Réponse Cloud Function invalide.');
+
+    updateProgress('#exerciseUploadProgressFill', '#exerciseUploadProgressLabel', 0, 'Upload vidéo…');
+    await uploadFileToCloudflareXhr(videoFile, uploadURL, (pct) => {
+      updateProgress(
+        '#exerciseUploadProgressFill',
+        '#exerciseUploadProgressLabel',
+        pct,
+        `Upload vidéo… ${pct}%`,
+      );
+    });
+
+    updateProgress('#exerciseUploadProgressFill', '#exerciseUploadProgressLabel', 100, 'Encodage Cloudflare…');
+    const status = await pollCloudflareReady(uid, 60);
+    const videoUrl = derivePlaybackUrl(status, uid);
+    if (!videoUrl) throw new Error('Impossible de dériver la videoUrl Cloudflare.');
+
+    let vignetteUrl = null;
+    if (vignetteFile instanceof File && vignetteFile.size > 0) {
+      updateProgress('#exerciseUploadProgressFill', '#exerciseUploadProgressLabel', 100, 'Optimisation vignette…');
+      const optimizedVignette = await resizeImageFile(vignetteFile);
+      updateProgress('#exerciseUploadProgressFill', '#exerciseUploadProgressLabel', 100, 'Upload vignette…');
+      vignetteUrl = await uploadFileToStorage(
+        optimizedVignette,
+        `chiro/exercices/${exerciseId}/vignette.jpg`,
+      );
+    }
+
+    const payload = {
+      titre,
+      videoUrl,
+      duree_minutes: status?.duration ? Math.round(status.duration / 60) : 0,
+      createdAt: Date.now(),
+    };
+    if (vignetteUrl) payload.vignette = vignetteUrl;
+
+    await set(newRef, payload);
+
+    toast(`✓ Exercice « ${titre} » enregistré`);
+    form.reset();
+    $('#exerciseUploadProgressBlock').hidden = true;
+    updateProgress('#exerciseUploadProgressFill', '#exerciseUploadProgressLabel', 0, 'Préparation…');
+  } catch (err) {
+    console.error(err);
+    toast(`Erreur : ${err.message}`, { error: true });
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Uploader et enregistrer';
   }
 });
 
@@ -1858,6 +2536,7 @@ function attachUsersListener() {
       state.users = snap.val() || {};
       rebuildSubscriptionsFromUsers();
       if (state.activeTab === 'subscriptions') renderSubscriptionsList();
+      if (state.activeTab === 'users') renderUsersList();
     },
     (err) => {
       console.error(err);
@@ -1899,14 +2578,451 @@ function buildUserLabel(user) {
   return full || user.email || '—';
 }
 
+// ─── Utilisateurs (liste, recherche, attribution exercice, détail) ────────────
+function formatSlotKeyLabel(slotKey) {
+  const s = String(slotKey ?? '');
+  if (s.startsWith('flat_')) return `Vidéo (${s.slice(5)})`;
+  const m = s.match(/^j(\d+)_(matin|soir)$/i);
+  if (!m) return s;
+  const period = m[2].toLowerCase() === 'matin' ? 'Matin' : 'Soir';
+  return `Jour ${Number(m[1])} — ${period}`;
+}
+
+function renderUsersList() {
+  const body = $('#usersTableBody');
+  const empty = $('#usersEmpty');
+  if (!body || !empty) return;
+  body.innerHTML = '';
+
+  const q = ($('#usersSearchInput')?.value || '').trim().toLowerCase();
+  const entries = Object.entries(state.users || {}).filter(([key, user]) => {
+    if (!q) return true;
+    const label = buildUserLabel(user).toLowerCase();
+    const email = String(user?.email || '').toLowerCase();
+    const nom = String(user?.nom || '').toLowerCase();
+    const prenom = String(user?.prenom || '').toLowerCase();
+    const keyL = key.toLowerCase();
+    const uidF = String(user?.uid || '').toLowerCase();
+    return (
+      label.includes(q) ||
+      email.includes(q) ||
+      nom.includes(q) ||
+      prenom.includes(q) ||
+      keyL.includes(q) ||
+      uidF.includes(q)
+    );
+  });
+
+  entries.sort((a, b) =>
+    buildUserLabel(a[1]).localeCompare(buildUserLabel(b[1]), 'fr', { sensitivity: 'base' }),
+  );
+
+  if (entries.length === 0) {
+    empty.hidden = false;
+    empty.textContent =
+      Object.keys(state.users || {}).length === 0
+        ? 'Aucun utilisateur pour le moment.'
+        : 'Aucun résultat pour cette recherche.';
+    return;
+  }
+  empty.hidden = true;
+
+  for (const [userKey, user] of entries) {
+    const row = document.createElement('div');
+    row.className = 'users-row';
+    const name = escapeHtml(buildUserLabel(user));
+    const email = escapeHtml(user?.email || '—');
+    const keyEsc = escapeHtml(userKey);
+    const keyAttr = escapeAttr(userKey);
+    row.innerHTML = `
+      <div class="users-col users-col--user" data-label="Utilisateur">
+        <span class="subs-user__name">${name}</span>
+        <span class="subs-user__email">${email}</span>
+      </div>
+      <div class="users-col users-col--key" data-label="Clé RTDB">
+        <code class="users-key">${keyEsc}</code>
+      </div>
+      <div class="users-col users-col--actions" data-label="Actions">
+        <div class="users-actions">
+          <button type="button" class="btn btn--ghost btn--small" data-action="assign-exercise" data-user-key="${keyAttr}">
+            Attribuer des exercices
+          </button>
+          <button type="button" class="btn btn--primary btn--small" data-action="user-detail" data-user-key="${keyAttr}">
+            Plus d'informations
+          </button>
+        </div>
+      </div>
+    `;
+    body.appendChild(row);
+  }
+}
+
+function closeAssignExerciseModal() {
+  $('#assignExerciseModal').hidden = true;
+  const si = $('#assignExerciseSearchInput');
+  if (si) si.value = '';
+}
+
+/**
+ * Entrées `{ id, addedAt }` depuis `exercices_attributed` (compat liste de strings, map booléenne,
+ * ancienne clé `exercies_attributed`). `addedAt` peut être null (données historiques).
+ */
+function readAttributedExerciseEntries(user) {
+  if (!user || typeof user !== 'object') return [];
+  const raw = user.exercices_attributed ?? user.exercies_attributed;
+  if (Array.isArray(raw)) {
+    const out = [];
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        const id = item.trim();
+        if (id) out.push({ id, addedAt: null });
+        continue;
+      }
+      if (item && typeof item === 'object') {
+        const id = String(item.id ?? item.exerciseId ?? '').trim();
+        if (!id) continue;
+        const at = item.addedAt;
+        const addedAt = typeof at === 'string' && at.trim() ? at.trim() : null;
+        out.push({ id, addedAt });
+      }
+    }
+    return out;
+  }
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw)
+      .filter(([, v]) => v === true || v === 1 || v === '1')
+      .map(([k]) => ({ id: k, addedAt: null }))
+      .filter((e) => e.id);
+  }
+  return [];
+}
+
+function renderAssignExerciseList() {
+  const wrap = $('#assignExerciseList');
+  if (!wrap) return;
+  const userKey = String($('#assignExerciseUserKey')?.value || '').trim();
+  const user = userKey ? state.users[userKey] : null;
+  const selected = new Set(readAttributedExerciseEntries(user).map((e) => e.id));
+  const q = ($('#assignExerciseSearchInput')?.value || '').trim().toLowerCase();
+
+  wrap.innerHTML = '';
+
+  const items = Object.entries(state.exercices || {})
+    .filter(([id, ex]) => {
+      if (!q) return true;
+      const t = String(ex?.titre || '').toLowerCase();
+      return t.includes(q) || id.toLowerCase().includes(q);
+    })
+    .sort((a, b) => {
+      const ta = String(a[1]?.titre || '').toLocaleLowerCase('fr');
+      const tb = String(b[1]?.titre || '').toLocaleLowerCase('fr');
+      return ta.localeCompare(tb, 'fr', { sensitivity: 'base' });
+    });
+
+  if (items.length === 0) {
+    wrap.innerHTML =
+      '<p class="user-detail-muted" style="margin:12px 8px">Aucune vidéo ne correspond à la recherche ou la bibliothèque est vide.</p>';
+    return;
+  }
+
+  for (const [id, ex] of items) {
+    const label = document.createElement('label');
+    label.className = 'assign-exercise-row';
+    const tit = escapeHtml(String(ex?.titre || '').trim() || '(Sans titre)');
+    const idEsc = escapeHtml(id);
+    const idAttr = escapeAttr(id);
+    const checked = selected.has(id) ? 'checked' : '';
+    const vidUrl = String(ex?.videoUrl || '');
+    const vignette = ex?.vignette ? String(ex.vignette) : '';
+    const thumb = vignette || deriveCloudflareThumbnailUrl(vidUrl) || '';
+    const thumbHtml = thumb
+      ? `<span class="assign-exercise-row__thumb" role="img" aria-hidden="true"><img src="${escapeAttr(thumb)}" alt="" loading="lazy" /></span>`
+      : '<span class="assign-exercise-row__thumb assign-exercise-row__thumb--empty" aria-hidden="true"></span>';
+    label.innerHTML = `
+      <input type="checkbox" name="exerciseIds" value="${idAttr}" ${checked} />
+      ${thumbHtml}
+      <span class="assign-exercise-row__text"><strong>${tit}</strong><br /><code class="users-key">${idEsc}</code></span>
+    `;
+    wrap.appendChild(label);
+  }
+}
+
+function openAssignExerciseModal(userKey) {
+  const user = state.users[userKey];
+  if (!user) {
+    toast('Utilisateur introuvable.', { error: true });
+    return;
+  }
+  $('#assignExerciseUserKey').value = userKey;
+  const si = $('#assignExerciseSearchInput');
+  if (si) si.value = '';
+  const lbl = $('#assignExerciseUserLabel');
+  lbl.textContent = `${buildUserLabel(user)} · ${user?.email || userKey}`;
+  renderAssignExerciseList();
+  const n = Object.keys(state.exercices || {}).length;
+  $('#btnAssignExerciseSubmit').disabled = n === 0;
+  $('#assignExerciseModal').hidden = false;
+}
+
+function closeUserDetailModal() {
+  $('#userDetailModal').hidden = true;
+}
+
+function buildUserDetailHtml(userKey) {
+  const u = state.users[userKey];
+  if (!u) return '<p class="user-detail-muted">Utilisateur introuvable.</p>';
+
+  const signature =
+    u.signature != null && String(u.signature).length > 0 ? escapeHtml(String(u.signature)) : null;
+
+  let subsBlock = '';
+  const subs = Object.entries(u.souscriptions || {});
+  if (subs.length === 0) {
+    subsBlock = '<p class="user-detail-muted">Aucune souscription enregistrée.</p>';
+  } else {
+    subsBlock = '<div class="user-detail-subs-list">';
+    for (const [subId, sub] of subs) {
+      if (!sub || typeof sub !== 'object') continue;
+      const st = resolveSubStatus(sub);
+      const titreProg = escapeHtml(
+        sub.programTitre || resolveProgramTitre(sub.programId) || sub.programId || '—',
+      );
+      const pill =
+        st === 'paid'
+          ? '<span class="user-detail-pill user-detail-pill--paid">Active</span>'
+          : st === 'expired'
+            ? '<span class="user-detail-pill user-detail-pill--expired">Expirée</span>'
+            : '<span class="user-detail-pill user-detail-pill--pending">En attente</span>';
+      const slots = sub.slotsPercent && typeof sub.slotsPercent === 'object' ? sub.slotsPercent : null;
+      let slotsHtml = '';
+      if (slots && Object.keys(slots).length > 0) {
+        const lines = Object.entries(slots)
+          .sort(([a], [b]) => a.localeCompare(b, 'fr'))
+          .map(
+            ([k, v]) =>
+              `<li><strong>${escapeHtml(formatSlotKeyLabel(k))}</strong> : ${escapeHtml(String(v))} %</li>`,
+          )
+          .join('');
+        slotsHtml = `<p class="user-detail-sub-meta" style="margin-top:8px">Progression par créneau :</p><ul style="margin:0;padding-left:18px;font-size:13px">${lines}</ul>`;
+      } else {
+        slotsHtml = '<p class="user-detail-muted" style="margin-top:6px;margin-bottom:0">Pas encore de progression enregistrée pour cette ligne.</p>';
+      }
+      subsBlock += `
+        <article class="user-detail-sub-card">
+          <h4>${titreProg} ${pill}</h4>
+          <div class="user-detail-sub-meta">
+            Souscription <code>${escapeHtml(subId)}</code>
+            · programme <code>${escapeHtml(String(sub.programId || '—'))}</code>
+            ${sub.date ? ` · ${escapeHtml(formatSubsDate(sub.date))}` : ''}
+            ${sub.phone ? ` · ${escapeHtml(String(sub.phone))}` : ''}
+            ${sub.paymentMethod ? ` · ${escapeHtml(String(sub.paymentMethod))}` : ''}
+          </div>
+          ${slotsHtml}
+        </article>
+      `;
+    }
+    subsBlock += '</div>';
+  }
+
+  let exBlock = '';
+  const attrEntries = readAttributedExerciseEntries(u);
+  if (attrEntries.length === 0) {
+    exBlock += '<p class="user-detail-muted">Aucun id dans <code>exercices_attributed</code> (liste vide).</p>';
+  } else {
+    exBlock += '<ul style="margin:0 0 12px;padding-left:18px">';
+    for (const { id, addedAt } of attrEntries) {
+      const ex = state.exercices?.[id];
+      const tit = escapeHtml(ex?.titre || id);
+      const idE = escapeHtml(id);
+      const when =
+        addedAt && String(addedAt).trim()
+          ? escapeHtml(formatSubsDate(addedAt))
+          : '<span class="user-detail-muted">(date inconnue)</span>';
+      exBlock += `<li><strong>${tit}</strong> — <code>${idE}</code> · attribué le ${when}</li>`;
+    }
+    exBlock += '</ul>';
+  }
+
+  const at = u.exercicesAttribues || {};
+  const exList = Object.entries(at);
+  if (exList.length > 0) {
+    exBlock += '<p class="user-detail-sub-meta" style="margin-bottom:6px">Historique <code>exercicesAttribues</code> (anciennes attributions) :</p><ul style="margin:0;padding-left:18px">';
+    for (const [assignId, row] of exList) {
+      if (!row || typeof row !== 'object') continue;
+      const tit = escapeHtml(row.titre || state.exercices?.[row.exerciseId]?.titre || row.exerciseId || '—');
+      const aid = escapeHtml(assignId);
+      const eid = escapeHtml(String(row.exerciseId || '—'));
+      const when = row.assignedAt ? escapeHtml(formatSubsDate(row.assignedAt)) : '—';
+      exBlock += `<li><strong>${tit}</strong> — id <code>${aid}</code>, exercice <code>${eid}</code>, le ${when}</li>`;
+    }
+    exBlock += '</ul>';
+  }
+
+  if (attrEntries.length === 0 && exList.length === 0) {
+    exBlock = '<p class="user-detail-muted">Aucun exercice attribué.</p>';
+  }
+
+  const rawJson = escapeHtml(JSON.stringify(u, null, 2));
+
+  return `
+    <div class="user-detail-section">
+      <h3>Identité &amp; compte</h3>
+      <dl class="user-detail-dl">
+        <dt>Prénom</dt><dd>${escapeHtml(u.prenom || '—')}</dd>
+        <dt>Nom</dt><dd>${escapeHtml(u.nom || '—')}</dd>
+        <dt>E-mail</dt><dd>${escapeHtml(u.email || '—')}</dd>
+        <dt>UID (champ)</dt><dd>${escapeHtml(u.uid || '—')}</dd>
+        <dt>Clé RTDB</dt><dd><code>${escapeHtml(userKey)}</code></dd>
+        <dt>Signature appareil</dt><dd>${signature ? `<code>${signature}</code>` : '<span class="user-detail-muted">Non définie</span>'}</dd>
+      </dl>
+    </div>
+    <div class="user-detail-section">
+      <h3>Souscriptions &amp; progression</h3>
+      ${subsBlock}
+    </div>
+    <div class="user-detail-section">
+      <h3>Exercices attribués (<code>exercices_attributed</code>)</h3>
+      ${exBlock}
+    </div>
+    <div class="user-detail-section">
+      <h3>Données brutes (JSON)</h3>
+      <pre class="user-detail-pre">${rawJson}</pre>
+    </div>
+  `;
+}
+
+function openUserDetailModal(userKey) {
+  const el = $('#userDetailModalBody');
+  if (el) el.innerHTML = buildUserDetailHtml(userKey);
+  $('#userDetailModal').hidden = false;
+}
+
+$('#usersSearchInput')?.addEventListener('input', () => {
+  if (state.activeTab === 'users') renderUsersList();
+});
+
+$('#usersTableBody')?.addEventListener('click', (e) => {
+  const assign = e.target.closest('[data-action="assign-exercise"]');
+  if (assign?.dataset?.userKey) {
+    openAssignExerciseModal(assign.dataset.userKey);
+    return;
+  }
+  const detail = e.target.closest('[data-action="user-detail"]');
+  if (detail?.dataset?.userKey) {
+    openUserDetailModal(detail.dataset.userKey);
+  }
+});
+
+$$('[data-action="close-assign-exercise-modal"]').forEach((b) =>
+  b.addEventListener('click', closeAssignExerciseModal),
+);
+$('#assignExerciseSearchInput')?.addEventListener('input', () => {
+  if (!$('#assignExerciseModal').hidden) renderAssignExerciseList();
+});
+
+$('#assignExerciseModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'assignExerciseModal') closeAssignExerciseModal();
+});
+
+$('#formAssignExercise')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const userKey = String($('#assignExerciseUserKey')?.value || '').trim();
+  if (!userKey) {
+    toast('Utilisateur introuvable.', { error: true });
+    return;
+  }
+  const wrap = $('#assignExerciseList');
+  const checked = wrap
+    ? Array.from(wrap.querySelectorAll('input[type="checkbox"][name="exerciseIds"]:checked')).map((el) =>
+        String(el.value || '').trim(),
+      )
+    : [];
+  const userRow = state.users[userKey];
+  const previous = readAttributedExerciseEntries(userRow);
+  const prevById = new Map(previous.map((e) => [e.id, e.addedAt]));
+  const nowIso = new Date().toISOString();
+  const payload = checked.map((id) => {
+    if (!prevById.has(id)) return { id, addedAt: nowIso };
+    const prevAt = prevById.get(id);
+    if (typeof prevAt === 'string' && prevAt.trim()) return { id, addedAt: prevAt.trim() };
+    /* Ancienne entrée sans date : on fixe la date au moment de la re-sauvegarde admin. */
+    return { id, addedAt: nowIso };
+  });
+  const btn = $('#btnAssignExerciseSubmit');
+  btn.disabled = true;
+  try {
+    await update(ref(db, `chiro/users/${userKey}`), {
+      exercices_attributed: payload,
+      exercies_attributed: null,
+    });
+    toast(
+      checked.length === 0
+        ? '✓ Liste d’exercices vidée (exercices_attributed)'
+        : `✓ ${checked.length} exercice(s) enregistré(s) dans exercices_attributed`,
+    );
+    closeAssignExerciseModal();
+  } catch (err) {
+    console.error(err);
+    toast(`Erreur : ${err.message}`, { error: true });
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$$('[data-action="close-user-detail-modal"]').forEach((b) =>
+  b.addEventListener('click', closeUserDetailModal),
+);
+$('#userDetailModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'userDetailModal') closeUserDetailModal();
+});
+
+function startOfLocalDayMs(date) {
+  const d = new Date(date);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+/** Aligné sur la Cloud Function : jours civils depuis paidAt. */
+function isPaidSubscriptionExpired(paidAt, duree) {
+  if (!paidAt) return false;
+  const paid = new Date(paidAt);
+  if (Number.isNaN(paid.getTime())) return false;
+  const days = Number(duree);
+  if (!Number.isFinite(days) || days <= 0) return false;
+  const paidStart = startOfLocalDayMs(paid);
+  const todayStart = startOfLocalDayMs(new Date());
+  return todayStart >= paidStart + days * 86400000;
+}
+
+function resolveSubStatus(sub) {
+  const raw = String(sub.status ?? '').toLowerCase();
+  if (raw === 'expired') return 'expired';
+  if (raw === 'paid' || sub.paid === true) {
+    if (isPaidSubscriptionExpired(sub.paidAt, sub.duree)) return 'expired';
+    return 'paid';
+  }
+  return 'pending';
+}
+
+function subStatusPillHtml(status) {
+  if (status === 'paid') {
+    return '<span class="subs-status-pill subs-status-pill--paid">Active</span>';
+  }
+  if (status === 'expired') {
+    return '<span class="subs-status-pill subs-status-pill--expired">Expirée</span>';
+  }
+  return '<span class="subs-status-pill subs-status-pill--pending">En attente</span>';
+}
+
 function renderSubscriptionsList() {
   const body = $('#subsTableBody');
   const empty = $('#subsEmpty');
   body.innerHTML = '';
 
   const filtered = state.subscriptions.filter((s) => {
-    if (state.subFilter === 'paid') return s.paid === true;
-    if (state.subFilter === 'pending') return s.paid !== true;
+    const st = resolveSubStatus(s);
+    if (state.subFilter === 'paid') return st === 'paid';
+    if (state.subFilter === 'pending') return st === 'pending';
+    if (state.subFilter === 'expired') return st === 'expired';
     return true;
   });
 
@@ -1922,7 +3038,8 @@ function renderSubscriptionsList() {
 
   filtered.forEach((sub) => {
     const row = document.createElement('div');
-    row.className = `subs-row ${sub.paid ? 'subs-row--paid' : ''}`;
+    const st = resolveSubStatus(sub);
+    row.className = `subs-row${st === 'paid' ? ' subs-row--paid' : ''}${st === 'expired' ? ' subs-row--expired' : ''}`;
     row.dataset.uid = sub.uid;
     row.dataset.subId = sub.subId;
 
@@ -1930,6 +3047,12 @@ function renderSubscriptionsList() {
     const methodLabel = sub.paymentMethod === 'bank' ? 'Virement' : sub.paymentMethod === 'mobile' ? 'Mobile money' : '—';
     const methodCls = sub.paymentMethod === 'bank' ? 'subs-method--bank' : sub.paymentMethod === 'mobile' ? 'subs-method--mobile' : '';
     const dateLabel = formatSubsDate(sub.date);
+    const paidAtLabel = sub.paidAt ? formatSubsDate(sub.paidAt) : null;
+    const duree = Number(sub.duree) || 7;
+    const renewBtn =
+      st === 'expired'
+        ? `<button type="button" class="subs-renew-btn" data-action="renew-sub">Renouveler (${duree} j)</button>`
+        : '';
 
     row.innerHTML = `
       <div class="subs-col subs-col--user" data-label="Utilisateur">
@@ -1947,20 +3070,33 @@ function renderSubscriptionsList() {
       </div>
       <div class="subs-col subs-col--date" data-label="Date">
         <span class="subs-date">${escapeHtml(dateLabel)}</span>
+        ${paidAtLabel ? `<span class="subs-paid-at">Activée : ${escapeHtml(paidAtLabel)}</span>` : ''}
+      </div>
+      <div class="subs-col subs-col--status" data-label="Statut">
+        ${subStatusPillHtml(st)}
       </div>
       <div class="subs-col subs-col--paid" data-label="Payé">
         <button
-          class="subs-toggle ${sub.paid ? 'subs-toggle--on' : ''}"
+          class="subs-toggle ${st === 'paid' ? 'subs-toggle--on' : ''}"
           type="button"
           data-action="toggle-paid"
-          aria-pressed="${sub.paid ? 'true' : 'false'}"
-          title="${sub.paid ? 'Marquer comme non payé' : 'Marquer comme payé'}"
+          aria-pressed="${st === 'paid' ? 'true' : 'false'}"
+          title="${st === 'paid' ? 'Marquer comme non payé' : 'Marquer comme payé'}"
+          ${st === 'expired' ? 'disabled' : ''}
         ></button>
       </div>
+      <div class="subs-col subs-col--actions" data-label="Actions">
+        <div class="subs-actions">${renewBtn || '<span class="user-detail-muted">—</span>'}</div>
+      </div>
     `;
-    row
-      .querySelector('[data-action="toggle-paid"]')
-      .addEventListener('click', (e) => togglePaid(sub, e.currentTarget));
+    const toggleBtn = row.querySelector('[data-action="toggle-paid"]');
+    if (toggleBtn && st !== 'expired') {
+      toggleBtn.addEventListener('click', (e) => togglePaid(sub, e.currentTarget));
+    }
+    const renewEl = row.querySelector('[data-action="renew-sub"]');
+    if (renewEl) {
+      renewEl.addEventListener('click', () => renewSubscription(sub));
+    }
     body.appendChild(row);
   });
 }
@@ -1983,15 +3119,44 @@ function formatSubsDate(iso) {
   return `${datePart} ${timePart}`;
 }
 
+async function renewSubscription(sub) {
+  const duree = Number(sub.duree) || 7;
+  const programTitre = sub.programTitre || resolveProgramTitre(sub.programId) || 'ce programme';
+  const ok = window.confirm(
+    `Renouveler « ${programTitre} » ?\n\nL'accès repart pour ${duree} jour${duree > 1 ? 's' : ''} à partir d'aujourd'hui.`,
+  );
+  if (!ok) return;
+
+  const path = `chiro/users/${sub.uid}/souscriptions/${sub.subId}`;
+  const now = new Date().toISOString();
+  try {
+    await update(ref(db), {
+      [`${path}/paid`]: true,
+      [`${path}/status`]: 'paid',
+      [`${path}/paidAt`]: now,
+      [`${path}/activation_abonnement`]: now,
+      [`${path}/expiredAt`]: null,
+    });
+    toast(`✓ Souscription renouvelée (${duree} jours)`);
+  } catch (err) {
+    console.error(err);
+    toast(`Échec : ${err.message}`, { error: true });
+  }
+}
+
 async function togglePaid(sub, button) {
-  const next = !sub.paid;
+  const st = resolveSubStatus(sub);
+  const next = st !== 'paid';
   button.disabled = true;
   try {
     const path = `chiro/users/${sub.uid}/souscriptions/${sub.subId}`;
+    const activatedAt = next ? new Date().toISOString() : null;
     await update(ref(db), {
       [`${path}/paid`]: next,
       [`${path}/status`]: next ? 'paid' : 'pending',
-      [`${path}/paidAt`]: next ? new Date().toISOString() : null,
+      [`${path}/paidAt`]: activatedAt,
+      [`${path}/activation_abonnement`]: activatedAt,
+      [`${path}/expiredAt`]: null,
     });
     toast(next ? '✓ Souscription payée' : 'Souscription remise en attente');
     // Le listener users → rebuildSubscriptionsFromUsers → renderSubscriptionsList
@@ -2168,8 +3333,30 @@ async function handleEditProgPackageAvatarUpload(event, { field, previewId, inpu
   }
 }
 
+$('#toggleAppActive')?.addEventListener('change', async (e) => {
+  const el = e.target;
+  const checked = el.checked;
+  el.disabled = true;
+  try {
+    await set(ref(db, 'chiro/app_active'), checked);
+    toast(
+      checked
+        ? '✓ Application ouverte aux utilisateurs.'
+        : '✓ Mode maintenance : l’app affiche l’écran de coupure.',
+    );
+  } catch (err) {
+    console.error(err);
+    el.checked = !checked;
+    toast(`Erreur : ${err.message}`, { error: true });
+  } finally {
+    el.disabled = false;
+  }
+});
+
 // ─── Boot ─────────────────────────────────────────────────────────────────────
+attachAppActiveListener();
 attachProgramsListener();
+attachExercicesListener();
 attachCategoriesListener();
 attachFooterListener();
 attachCheckoutPaymentListener();

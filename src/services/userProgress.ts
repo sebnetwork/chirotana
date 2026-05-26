@@ -7,9 +7,9 @@
  *     slotsPercent/{slotKey} = 0..100
  *   }
  *     → la souscription d'un programme est ACTIVE dès qu'on trouve une entrée
- *       avec `programId` correspondant ET `paid === true` (validée par l'admin).
- *     → les entrées avec `paid !== true` et sans autre souscription payée pour
- *       le même programme apparaissent dans `pendingSubscriptionByProgram`.
+ *       avec `programId` correspondant ET statut actif (`paid`, non expiré).
+ *     → `expired` : statut `expired` ou durée dépassée (sans autre souscription active).
+ *     → les demandes non validées apparaissent dans `pendingSubscriptionByProgram`.
  *
  * Règle métier : un slot est « fait » si sa position max ≥ 60. Un jour est
  * « fait » si ses deux slots (matin + soir) sont faits.
@@ -25,6 +25,8 @@ import {
 
 import { rtdb } from '../config/firebase';
 import type { Program } from './programs';
+import { flatSlotKey, isProgramFlat } from './programs';
+import { isSubscriptionActive, resolveSubscriptionStatus } from './subscriptionStatus';
 
 export const SLOT_DONE_THRESHOLD = 60;
 
@@ -58,28 +60,80 @@ export async function findUserKeyByUid(uid: string): Promise<string | null> {
 export type SlotsPercentByProgram = Record<string, Record<SlotKey, number>>;
 export type SubscriptionsByProgram = Record<string, boolean>;
 
-/** Souscription non validée (`paid !== true`) la plus récente par programme. */
+/** Souscription non validée la plus récente par programme. */
 export type PendingSubscriptionByProgram = Record<string, { subId: string }>;
+
+/** Souscription expirée la plus récente par programme (affichage pastille « Expiré »). */
+export type ExpiredSubscriptionByProgram = Record<string, { subId: string }>;
+
+/** Entrée `exercices_attributed` : id + date ISO d’attribution (admin). `addedAt` null = données historiques. */
+export type AttributedExerciseRef = {
+  id: string;
+  addedAt: string | null;
+};
 
 export type UserProgramsSnapshot = {
   slotsPercentByProgram: SlotsPercentByProgram;
   subscriptionsByProgram: SubscriptionsByProgram;
   pendingSubscriptionByProgram: PendingSubscriptionByProgram;
+  expiredSubscriptionByProgram: ExpiredSubscriptionByProgram;
+  /** Vidéos `chiro/exercices` prescrites (`exercices_attributed`). */
+  attributedExercises: AttributedExerciseRef[];
 };
 
 type RawUserSubscription = {
   programId?: string;
   paid?: boolean;
+  status?: string;
+  paidAt?: string;
+  duree?: number;
   date?: string;
   slotsPercent?: Record<string, number>;
 } | null;
 
 type RawUserNode = {
   souscriptions?: Record<string, RawUserSubscription>;
+  exercices_attributed?: unknown;
+  exercies_attributed?: unknown;
 } | null;
 
+/** Lit `exercices_attributed` (ou `exercies_attributed`) : objets `{ id, addedAt }`, anciennes listes de strings, ou map booléenne. */
+export function parseAttributedExercisesFromUserNode(value: unknown): AttributedExerciseRef[] {
+  if (!value || typeof value !== 'object') return [];
+  const v = value as Record<string, unknown>;
+  const raw = v.exercices_attributed ?? v.exercies_attributed;
+  if (Array.isArray(raw)) {
+    const out: AttributedExerciseRef[] = [];
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        const id = item.trim();
+        if (id) out.push({ id, addedAt: null });
+        continue;
+      }
+      if (item && typeof item === 'object') {
+        const o = item as Record<string, unknown>;
+        const id = String(o.id ?? o.exerciseId ?? '').trim();
+        if (!id) continue;
+        const at = o.addedAt;
+        const addedAt =
+          typeof at === 'string' && at.trim().length > 0 ? at.trim() : null;
+        out.push({ id, addedAt });
+      }
+    }
+    return out;
+  }
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw as Record<string, unknown>)
+      .filter(([, val]) => val === true || val === 1 || val === '1')
+      .map(([k]) => ({ id: k, addedAt: null as string | null }))
+      .filter((e) => e.id.length > 0);
+  }
+  return [];
+}
+
 type SelectedProgramSubscription = {
-  paid: boolean;
+  active: boolean;
+  expired: boolean;
   timestamp: number;
   slotsPercent: Record<string, number>;
 };
@@ -104,19 +158,25 @@ export function subscribeToUserPrograms(
       const pid = sub?.programId;
       if (typeof pid !== 'string' || pid.length === 0) continue;
 
-      const paid = sub?.paid === true;
+      const status = resolveSubscriptionStatus(sub);
+      const active = status === 'paid';
+      const expired = status === 'expired';
       const timestamp = Date.parse(sub?.date ?? '') || 0;
       const slotsPercent = (sub?.slotsPercent ?? {}) as Record<string, number>;
 
-      if (paid) subscriptionsByProgram[pid] = true;
+      if (active) subscriptionsByProgram[pid] = true;
 
       const current = selectedByProgram[pid];
+      const rank = (s: SelectedProgramSubscription) =>
+        (s.active ? 2 : 0) + (s.expired ? 1 : 0);
       const shouldReplace =
         !current ||
-        (paid && !current.paid) ||
-        (paid === current.paid && timestamp >= current.timestamp);
+        rank({ active, expired, timestamp, slotsPercent }) >
+          rank(current) ||
+        (rank({ active, expired, timestamp, slotsPercent }) === rank(current) &&
+          timestamp >= current.timestamp);
       if (shouldReplace) {
-        selectedByProgram[pid] = { paid, timestamp, slotsPercent };
+        selectedByProgram[pid] = { active, expired, timestamp, slotsPercent };
       }
     }
 
@@ -126,13 +186,23 @@ export function subscribeToUserPrograms(
     }
 
     const pendingCandidates: Record<string, { subId: string; ts: number }> = {};
+    const expiredCandidates: Record<string, { subId: string; ts: number }> = {};
     for (const [subId, sub] of Object.entries(value.souscriptions ?? {})) {
       if (!sub || typeof sub !== 'object') continue;
       const pid = sub.programId;
       if (typeof pid !== 'string' || pid.length === 0) continue;
       if (subscriptionsByProgram[pid]) continue;
-      if (sub.paid === true) continue;
+
+      const status = resolveSubscriptionStatus(sub);
       const ts = Date.parse(sub.date ?? '') || 0;
+
+      if (status === 'expired') {
+        const cur = expiredCandidates[pid];
+        if (!cur || ts >= cur.ts) expiredCandidates[pid] = { subId, ts };
+        continue;
+      }
+      if (status !== 'pending') continue;
+
       const cur = pendingCandidates[pid];
       if (!cur || ts >= cur.ts) pendingCandidates[pid] = { subId, ts };
     }
@@ -140,11 +210,20 @@ export function subscribeToUserPrograms(
     for (const [pid, v] of Object.entries(pendingCandidates)) {
       pendingSubscriptionByProgram[pid] = { subId: v.subId };
     }
+    const expiredSubscriptionByProgram: ExpiredSubscriptionByProgram = {};
+    for (const [pid, v] of Object.entries(expiredCandidates)) {
+      if (pendingSubscriptionByProgram[pid]) continue;
+      expiredSubscriptionByProgram[pid] = { subId: v.subId };
+    }
+
+    const attributedExercises = parseAttributedExercisesFromUserNode(value);
 
     onData({
       slotsPercentByProgram,
       subscriptionsByProgram,
       pendingSubscriptionByProgram,
+      expiredSubscriptionByProgram,
+      attributedExercises,
     });
   });
 }
@@ -197,15 +276,15 @@ async function findWritableSubscriptionKey(
   let bestTs = -1;
   for (const [subKey, sub] of Object.entries(subs)) {
     if (!sub || sub.programId !== programId) continue;
-    const paid = sub.paid === true;
+    const active = isSubscriptionActive(sub);
     const ts = Date.parse(sub.date ?? '') || 0;
     const better =
       bestKey === null ||
-      (paid && !bestPaid) ||
-      (paid === bestPaid && ts >= bestTs);
+      (active && !bestPaid) ||
+      (active === bestPaid && ts >= bestTs);
     if (better) {
       bestKey = subKey;
-      bestPaid = paid;
+      bestPaid = active;
       bestTs = ts;
     }
   }
@@ -223,8 +302,14 @@ export type ProgramProgress = {
   existingSlotCount: number;
 };
 
-/** Créneaux (matin/soir) pour lesquels une `videoUrl` est définie dans le programme. */
+/** Créneaux (matin/soir) ou entrées `flat_{id}` pour les programmes à vidéos libres. */
 export function listExistingSlotKeys(program: Program): SlotKey[] {
+  if (isProgramFlat(program)) {
+    const vids = program.videos ?? {};
+    return Object.keys(vids)
+      .filter((k) => vids[k]?.videoUrl?.trim())
+      .map((k) => flatSlotKey(k) as SlotKey);
+  }
   const keys: SlotKey[] = [];
   for (const [dayStr, day] of Object.entries(program.jours ?? {})) {
     const j = Number(dayStr);

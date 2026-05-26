@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Télécharge le fichier officiel depuis la console Firebase :
+  Projet courses-ec4d7 → Paramètres → Ajouter une app iOS
+  → enregistre le bundle org.reactjs.native.example.PadelProject
+  → télécharge GoogleService-Info.plist
+
+  Puis :
+  cp GoogleService-Info.plist.example GoogleService-Info.plist
+  (ou remplace par le fichier téléchargé)
+
+  Ajoute GoogleService-Info.plist au target PadelProject dans Xcode (Copy Bundle Resources).
+  Sans ce fichier, AppDelegate utilise les options embarquées (courses-ec4d7).
+-->
+<plist version="1.0">
+<dict>
+	<key>API_KEY</key>
+	<string>YOUR_IOS_API_KEY</string>
+	<key>GCM_SENDER_ID</key>
+	<string>133551738323</string>
+	<key>PLIST_VERSION</key>
+	<string>1</string>
+	<key>BUNDLE_ID</key>
+	<string>org.reactjs.native.example.PadelProject</string>
+	<key>PROJECT_ID</key>
+	<string>courses-ec4d7</string>
+	<key>STORAGE_BUCKET</key>
+	<string>courses-ec4d7.appspot.com</string>
+	<key>DATABASE_URL</key>
+	<string>https://courses-ec4d7.firebaseio.com</string>
+	<key>GOOGLE_APP_ID</key>
+	<string>1:133551738323:ios:YOUR_IOS_APP_ID</string>
+</dict>
+</plist>

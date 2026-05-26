@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Admin Chirotana</title>
     <meta http-equiv="Cache-Control" content="no-store" />
-    <link rel="stylesheet" href="./admin.css?v=14" />
+    <link rel="stylesheet" href="./admin.css?v=24" />
   </head>
   <body>
     <header class="topbar">
@@ -16,9 +16,15 @@
       <nav class="adminTabs" id="adminTabs">
         <button class="adminTab adminTab--active" type="button" data-tab="programs">Programmes</button>
         <button class="adminTab" type="button" data-tab="categories">Pages d'accueil</button>
+        <button class="adminTab" type="button" data-tab="exercises">Exercices</button>
+        <button class="adminTab" type="button" data-tab="users">Utilisateurs</button>
         <button class="adminTab" type="button" data-tab="subscriptions">Souscriptions</button>
       </nav>
       <div class="topbar-meta">
+        <label class="topbar-app-toggle" for="toggleAppActive" title="Désactiver pour afficher l’écran de maintenance dans l’app">
+          <span class="topbar-app-toggle__text">App activée</span>
+          <input type="checkbox" id="toggleAppActive" class="topbar-app-toggle__input" disabled aria-label="Application ouverte aux utilisateurs" />
+        </label>
         <span id="appStatus" class="pill pill--muted">Connexion…</span>
       </div>
     </header>
@@ -35,7 +41,7 @@
         <div class="section-head">
           <div>
             <h1 class="page-title">Programmes</h1>
-            <p class="page-sub">Crée des programmes, ajoute des vidéos par jour (Matin / Soir).</p>
+            <p class="page-sub" id="programsPageSub">Crée des programmes, ajoute des vidéos par jour (Matin / Soir).</p>
           </div>
           <button class="btn btn--primary" id="btnNewProgram">+ Nouveau programme</button>
         </div>
@@ -77,16 +83,11 @@
 
             <label class="field">
               <span class="field-label">Type</span>
-              <div class="segmented">
-                <label class="segmented-opt">
-                  <input type="radio" name="type" value="mobilite" checked />
-                  <span>Mobilité</span>
-                </label>
-                <label class="segmented-opt">
-                  <input type="radio" name="type" value="femme-enceinte" />
-                  <span>Grossesse / allaitement</span>
-                </label>
-              </div>
+              <input type="hidden" name="type" value="mobilite" />
+              <p class="field-hint" style="margin:0">
+                Création réservée aux programmes <strong>Mobilité</strong> (jours Matin / Soir). Pour grossesse et
+                allaitement, utilise l’onglet « Grossesse / allaitement » (dépôts fixes).
+              </p>
             </label>
           </div>
 
@@ -953,14 +954,101 @@
         </form>
       </section>
 
+      <!-- EXERCICES (vidéos Cloudflare + RTDB chiro/exercices) -->
+      <section id="viewExercises" class="view view--exercises" hidden>
+        <div class="section-head">
+          <div>
+            <h1 class="page-title">Exercices</h1>
+            <p class="page-sub">
+              Bibliothèque de vidéos (prescription praticien). Chaque fichier est envoyé sur
+              Cloudflare Stream comme pour les programmes ; le lien et le titre sont enregistrés sous
+              <code>chiro/exercices</code> avec une clé générée par Firebase.
+            </p>
+          </div>
+        </div>
+
+        <form id="formUploadExercise" class="card form" style="margin-bottom: 28px">
+          <h2 class="page-title" style="font-size: 1.15rem; margin-bottom: 0.75rem">Ajouter une vidéo</h2>
+          <label class="field">
+            <span class="field-label">Titre</span>
+            <input
+              class="field-input"
+              type="text"
+              name="titre"
+              required
+              placeholder="Renforcement chaîne postérieure"
+            />
+          </label>
+          <label class="field">
+            <span class="field-label">Fichier vidéo</span>
+            <input class="field-input field-file" type="file" name="videoFile" accept="video/*" required />
+            <span class="field-hint">Upload direct vers Cloudflare Stream.</span>
+          </label>
+          <label class="field">
+            <span class="field-label">Vignette (optionnel)</span>
+            <input class="field-input field-file" type="file" name="vignetteFile" accept="image/*" />
+            <span class="field-hint">Sinon vignette Cloudflare par défaut (milieu de la vidéo).</span>
+          </label>
+          <div id="exerciseUploadProgressBlock" class="upload-progress" hidden>
+            <div id="exerciseUploadProgressLabel" class="upload-progress__label">Préparation…</div>
+            <div class="upload-progress__bar"><span id="exerciseUploadProgressFill"></span></div>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn--primary" id="btnUploadExercise">Uploader et enregistrer</button>
+          </div>
+        </form>
+
+        <h2 class="page-title" style="font-size: 1.15rem; margin-bottom: 12px">Vidéos enregistrées</h2>
+        <div id="exercicesGrid" class="grid">
+          <div class="empty" id="exercicesEmpty">Aucun exercice pour le moment.</div>
+        </div>
+      </section>
+
+      <!-- UTILISATEURS -->
+      <section id="viewUsers" class="view view--users" hidden>
+        <div class="section-head">
+          <div>
+            <h1 class="page-title">Utilisateurs</h1>
+            <p class="page-sub">
+              Comptes sous <code>chiro/users</code>. Recherche par nom ou e-mail, attribution d’exercices
+              depuis la bibliothèque, et fiche détaillée (souscriptions, progression, signature appareil).
+            </p>
+          </div>
+        </div>
+
+        <div class="users-toolbar">
+          <label class="field users-search-field">
+            <span class="field-label">Rechercher par nom ou e-mail</span>
+            <input
+              class="field-input"
+              type="search"
+              id="usersSearchInput"
+              placeholder="Ex. Marie, Dupont ou contact@…"
+              autocomplete="off"
+            />
+          </label>
+        </div>
+
+        <div class="users-table">
+          <div class="users-table__head">
+            <div class="users-col users-col--user">Utilisateur</div>
+            <div class="users-col users-col--key">Clé RTDB</div>
+            <div class="users-col users-col--actions">Actions</div>
+          </div>
+          <div class="users-table__body" id="usersTableBody"></div>
+          <div class="empty" id="usersEmpty">Aucun utilisateur pour le moment.</div>
+        </div>
+      </section>
+
       <!-- SUBSCRIPTIONS LIST -->
       <section id="viewSubscriptions" class="view view--subscriptions" hidden>
         <div class="section-head">
           <div>
             <h1 class="page-title">Souscriptions</h1>
             <p class="page-sub">
-              Liste de toutes les demandes de souscription. Bascule le toggle « Payé » dès
-              que le paiement est reçu pour activer l'accès au programme côté app.
+              Liste de toutes les demandes de souscription. Bascule « Payé » à la réception du
+              paiement. Les abonnements expirés (après la durée en jours depuis l'activation) peuvent
+              être renouvelés : l'accès repart pour la durée indiquée.
             </p>
           </div>
         </div>
@@ -969,6 +1057,7 @@
           <button class="chip chip--active" data-sub-filter="all">Toutes</button>
           <button class="chip" data-sub-filter="pending">À valider</button>
           <button class="chip" data-sub-filter="paid">Payées</button>
+          <button class="chip" data-sub-filter="expired">Expirées</button>
         </div>
 
         <div class="subs-table" id="subsTable">
@@ -978,7 +1067,9 @@
             <div class="subs-col subs-col--phone">Téléphone</div>
             <div class="subs-col subs-col--method">Moyen</div>
             <div class="subs-col subs-col--date">Date</div>
+            <div class="subs-col subs-col--status">Statut</div>
             <div class="subs-col subs-col--paid">Payé</div>
+            <div class="subs-col subs-col--actions">Actions</div>
           </div>
           <div class="subs-table__body" id="subsTableBody"></div>
           <div class="empty" id="subsEmpty">Aucune souscription pour le moment.</div>
@@ -986,6 +1077,60 @@
       </section>
 
     </main>
+
+    <!-- ATTRIBUER EXERCICE -->
+    <div id="assignExerciseModal" class="modal" hidden>
+      <div class="modal__panel">
+        <header class="modal__head">
+          <h2>Attribuer des exercices</h2>
+          <button class="modal__close" type="button" data-action="close-assign-exercise-modal" aria-label="Fermer">
+            ×
+          </button>
+        </header>
+        <form id="formAssignExercise" class="form">
+          <input type="hidden" name="userKey" id="assignExerciseUserKey" />
+          <p id="assignExerciseUserLabel" class="assign-exercise-user-label"></p>
+          <label class="field">
+            <span class="field-label">Rechercher par titre</span>
+            <input
+              class="field-input"
+              type="search"
+              id="assignExerciseSearchInput"
+              placeholder="Tape une partie du titre…"
+              autocomplete="off"
+            />
+          </label>
+          <div class="field">
+            <span class="field-label">Vidéos (chiro/exercices)</span>
+            <div id="assignExerciseList" class="assign-exercise-list" aria-live="polite"></div>
+            <span class="field-hint">
+              Coche une ou plusieurs vidéos puis « Attribuer » : les id sont enregistrés dans
+              <code>exercices_attributed</code> sur l’utilisateur (remplace la liste précédente).
+            </span>
+          </div>
+          <div class="form-actions">
+            <button type="button" class="btn btn--ghost" data-action="close-assign-exercise-modal">Annuler</button>
+            <button type="submit" class="btn btn--primary" id="btnAssignExerciseSubmit">Attribuer</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- DÉTAIL UTILISATEUR -->
+    <div id="userDetailModal" class="modal" hidden>
+      <div class="modal__panel modal__panel--wide">
+        <header class="modal__head">
+          <h2>Détail utilisateur</h2>
+          <button class="modal__close" type="button" data-action="close-user-detail-modal" aria-label="Fermer">
+            ×
+          </button>
+        </header>
+        <div id="userDetailModalBody" class="user-detail-body"></div>
+        <div class="user-detail-footer">
+          <button type="button" class="btn btn--primary" data-action="close-user-detail-modal">Fermer</button>
+        </div>
+      </div>
+    </div>
 
     <!-- VIDEO UPLOAD MODAL -->
     <div id="uploadModal" class="modal" hidden>
@@ -996,6 +1141,8 @@
         </header>
         <form id="formUploadVideo" class="form">
           <input type="hidden" name="programId" />
+          <input type="hidden" name="uploadMode" value="slot" />
+          <input type="hidden" name="videoKey" value="" />
           <input type="hidden" name="day" />
           <input type="hidden" name="periode" />
 
@@ -1032,6 +1179,6 @@
     <!-- TOAST -->
     <div id="toast" class="toast" hidden></div>
 
-    <script type="module" src="./admin.js?v=14"></script>
+    <script type="module" src="./admin.js?v=24"></script>
   </body>
 </html>
